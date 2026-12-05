@@ -128,16 +128,16 @@ def generate_network(
 
     for o in origins:
         for h in hubs:
-            add(o, h, 900, 1800, 0.010, 80.0)
+            add(o, h, 260, 560, 0.010, 80.0)
     for h1, h2 in itertools.permutations(hubs, 2):
-        add(h1, h2, 2500, 4500, 0.006, 90.0)  # consolidated trunk: cheaper per unit-mile
+        add(h1, h2, 500, 1100, 0.006, 90.0)  # consolidated trunk: cheaper per unit-mile
     for h in hubs:
         for d in dests:
-            add(h, d, 700, 1500, 0.011, 75.0)
+            add(h, d, 220, 460, 0.011, 75.0)
     for o in origins:
         for d in dests:
             if _dist(nodes[o], nodes[d]) <= direct_radius:
-                add(o, d, 150, 400, 0.016, 70.0)  # small, expensive bypass
+                add(o, d, 60, 160, 0.016, 70.0)  # small, expensive bypass
 
     lanes = [(o, d) for o in origins for d in dests]
     return Network(nodes=nodes, arcs=arcs, lanes=lanes)
