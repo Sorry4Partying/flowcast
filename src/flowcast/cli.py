@@ -95,6 +95,16 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_web(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from .webexport import write_payload
+
+    session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
+    print(f"wrote {write_payload(session, Path(args.out), flex_pool=args.flex)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="flowcast", description="Agentic logistics forecasting + optimization.")
     p.add_argument("--version", action="version", version=f"flowcast {__version__}")
@@ -134,6 +144,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--flex", type=float, default=300.0)
     r.add_argument("--no-gif", action="store_true")
     r.set_defaults(func=cmd_report)
+
+    w = sub.add_parser("export-web", help="export real model runs to JSON for the animated dashboard")
+    common(w)
+    w.add_argument("--out", default="docs/data/flowcast.json")
+    w.add_argument("--flex", type=float, default=300.0)
+    w.set_defaults(func=cmd_export_web)
 
     m = sub.add_parser("mcp", help="serve the planning tools over MCP (stdio)")
     common(m)
