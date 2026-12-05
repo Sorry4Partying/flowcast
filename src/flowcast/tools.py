@@ -17,9 +17,9 @@ import pandas as pd
 
 from .demand import generate_demand
 from .forecast import NetworkForecast, forecast_network
-from .rag import KnowledgeBase
 from .network import Network, generate_network
 from .optimize import OptimizeResult, optimize_flows, what_if_capacity
+from .rag import KnowledgeBase
 
 
 @dataclass

@@ -26,7 +26,7 @@ def generate_demand(
     """Return a long DataFrame with columns: date, origin, dest, volume."""
     rng = np.random.default_rng(seed)
     dates = pd.date_range(start, periods=days, freq="D")
-    dow = dates.dayofweek.to_numpy()
+    dow = dates.day_of_week.to_numpy()
     t = np.arange(days)
     frames = []
     for origin, dest in network.lanes:
