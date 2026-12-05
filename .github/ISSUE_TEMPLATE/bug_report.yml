@@ -1,0 +1,29 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the command you ran and the full output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / environment
+      placeholder: "flowcast 0.2.0, Python 3.12, Ubuntu 24.04, solver=glop"
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Hygiene
+      options:
+        - label: I removed API keys and any non-synthetic data from the report.
+          required: true

@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.2.0] - 2026-12-04
+
+### Added
+- HiGHS LP backend via `highspy` (`--solver highs`) behind a solver-neutral `LinearProgram`. Tests
+  and evals assert GLOP/HiGHS agreement.
+- `flowcast eval`: 22-case offline eval suite with agent tool-selection, argument and grounding
+  checks, plus LP invariants. `--live` scores Grok on the same cases.
+- Intent-routing offline planner, so the mock exercises the right tools per question.
+- `flowcast report`: matplotlib charts, an animated per-day flow map (GIF) and a static HTML
+  dashboard.
+- `docs/DESIGN.md`, `docs/EVALS.md`, Dockerfile, Makefile, CONTRIBUTING, issue/PR templates.
+- Strict typing (`mypy --strict` clean). CI now runs lint, typecheck, tests, evals, both solvers
+  and a Docker build.
+
+### Changed
+- Network generator places hubs on a ring and spaces nodes apart for readable layouts. Seeded
+  outputs differ from 0.1.0.
+
+## [0.1.0] - 2026-12-04
+
+### Added
+- Synthetic network and demand generator, Holt-Winters forecaster with a backtest.
+- OR-Tools min-cost-flow LP with flex-capacity rebalancing and dual-based marginal values.
+- Grok tool-calling agent (xAI API) with an offline mock, MCP server, BM25 playbook retrieval and
+  CLI.

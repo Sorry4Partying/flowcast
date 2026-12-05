@@ -1,0 +1,21 @@
+name: Feature request
+description: Propose a new tool, model, solver or eval case
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Planning problem
+      description: What decision would this help a planner make?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Model, tool schema or eval case you have in mind.
+  - type: textarea
+    id: eval
+    attributes:
+      label: How would we test it?
+      description: Invariants or agent eval cases that would prove it works.
