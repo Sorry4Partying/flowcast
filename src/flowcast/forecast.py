@@ -1,9 +1,11 @@
-"""Baseline lane forecaster.
+"""Per-product forecaster with top-down lane allocation.
 
-Holt-Winters exponential smoothing (additive trend, weekly seasonality) per lane,
-with a seasonal-naive fallback when a series is too short or the fit fails. A
-rolling-origin backtest reports WAPE for both so you can see whether the model
-actually beats the naive benchmark on your data.
+Each service level's national daily series is forecast with Holt-Winters exponential smoothing
+(damped additive trend, weekly seasonality), with a seasonal-naive fallback when a series is
+too short or the fit fails. Lane volumes are the product forecast times the lane's recent share
+(top-down, a standard hierarchical-forecasting approach that keeps lanes summing to the
+national number). A rolling-origin backtest reports WAPE against seasonal naive, and its errors
+give empirical 80% / 95% bands per product.
 """
 
 from __future__ import annotations
@@ -15,8 +17,9 @@ import numpy as np
 import pandas as pd
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-from .demand import lane_series
-from .network import Lane
+from .demand import DemandHistory
+from .network import Commodity, Lane
+from .products import Product
 
 SEASON = 7
 
@@ -61,7 +64,12 @@ def wape(actual: np.ndarray, pred: np.ndarray) -> float:
 
 def backtest(history: np.ndarray, horizon: int = 7, folds: int = 3) -> dict[str, float]:
     """Rolling-origin backtest: compare Holt-Winters against seasonal naive."""
-    hw_err, naive_err = [], []
+    return backtest_detail(history, horizon, folds)[0]
+
+
+def backtest_detail(history: np.ndarray, horizon: int = 7, folds: int = 3) -> tuple[dict[str, float], np.ndarray]:
+    """Backtest WAPEs plus every Holt-Winters relative error ``(pred - actual) / actual``."""
+    hw_err, naive_err, rel = [], [], []
     for k in range(folds, 0, -1):
         cut = len(history) - k * horizon
         if cut < 3 * SEASON:
@@ -70,66 +78,76 @@ def backtest(history: np.ndarray, horizon: int = 7, folds: int = 3) -> dict[str,
         hw, _ = forecast_series(train, len(test))
         hw_err.append(wape(test, hw))
         naive_err.append(wape(test, seasonal_naive(train, len(test))))
+        rel.extend((hw - test) / np.maximum(test, 1.0))
     if not hw_err:
-        return {"holt_winters": float("nan"), "seasonal_naive": float("nan")}
-    return {"holt_winters": float(np.mean(hw_err)), "seasonal_naive": float(np.mean(naive_err))}
+        return {"holt_winters": float("nan"), "seasonal_naive": float("nan")}, np.array([])
+    return {"holt_winters": float(np.mean(hw_err)), "seasonal_naive": float(np.mean(naive_err))}, np.asarray(rel)
+
+
+@dataclass
+class ProductForecast:
+    product: Product
+    values: np.ndarray  # pieces per day over the horizon
+    method: str
+    backtest_wape: dict[str, float]
+    band: dict[str, float]  # q80 / q95 of |relative error|, samples, bias
 
 
 @dataclass
 class NetworkForecast:
     horizon: int
     dates: pd.DatetimeIndex
-    by_lane: dict[Lane, np.ndarray]
-    methods: dict[Lane, str]
-    backtest_wape: dict[str, float]
+    products: list[ProductForecast]
+    lanes: list[Lane]
+    shares: np.ndarray  # (L, P) recent lane shares
 
-    def to_frame(self) -> pd.DataFrame:
-        rows = []
-        for (o, d), fc in self.by_lane.items():
-            for date, v in zip(self.dates, fc, strict=True):
-                rows.append({"date": date, "origin": o, "dest": d, "forecast": float(v)})
-        return pd.DataFrame(rows)
+    @property
+    def backtest_wape(self) -> dict[str, float]:
+        """Volume-weighted WAPE across products."""
+        w = np.array([pf.values.sum() for pf in self.products])
+        out = {}
+        for key in ("holt_winters", "seasonal_naive"):
+            vals = np.array([pf.backtest_wape.get(key, np.nan) for pf in self.products])
+            out[key] = float(np.average(vals, weights=w)) if np.all(np.isfinite(vals)) else float("nan")
+        return out
+
+    def by_product(self) -> dict[str, np.ndarray]:
+        return {pf.product.code: pf.values for pf in self.products}
 
     def daily_totals(self) -> pd.Series:
-        total = np.sum(np.vstack(list(self.by_lane.values())), axis=0)
+        total = np.sum(np.vstack([pf.values for pf in self.products]), axis=0)
         return pd.Series(total, index=self.dates, name="forecast")
 
     def peak_day_index(self) -> int:
         return int(np.argmax(self.daily_totals().to_numpy()))
 
-    def lane_volumes(self, day_index: int) -> dict[Lane, float]:
-        return {lane: float(fc[day_index]) for lane, fc in self.by_lane.items()}
+    def lane_volumes(self, day_index: int) -> dict[Commodity, float]:
+        out: dict[Commodity, float] = {}
+        for p_i, pf in enumerate(self.products):
+            vols = pf.values[day_index] * self.shares[:, p_i]
+            for (o, d), v in zip(self.lanes, vols, strict=True):
+                out[(o, d, pf.product.code)] = float(v)
+        return out
 
 
-def forecast_network(
-    demand: pd.DataFrame, lanes: list[Lane], horizon: int = 7, backtest_folds: int = 3
-) -> NetworkForecast:
-    by_lane: dict[Lane, np.ndarray] = {}
-    methods: dict[Lane, str] = {}
-    hw_scores, naive_scores, weights = [], [], []
-    last_date: pd.Timestamp | None = None
-    for o, d in lanes:
-        s = lane_series(demand, o, d)
-        hist = s.to_numpy(dtype=float)
-        last_date = s.index[-1]
+def forecast_network(demand: DemandHistory, horizon: int = 7, backtest_folds: int = 6) -> NetworkForecast:
+    """Forecast every product nationally, then allocate to lanes by recent share."""
+    out = []
+    for p_i, prod in enumerate(demand.products):
+        hist = demand.national[:, p_i].astype(float)
         fc, method = forecast_series(hist, horizon)
-        by_lane[(o, d)] = fc
-        methods[(o, d)] = method
-        if backtest_folds:
-            bt = backtest(hist, horizon, backtest_folds)
-            if np.isfinite(bt["holt_winters"]):
-                hw_scores.append(bt["holt_winters"])
-                naive_scores.append(bt["seasonal_naive"])
-                weights.append(hist[-28:].mean())
-    if last_date is None:
-        raise ValueError("no lanes to forecast")
-    dates = pd.date_range(last_date + pd.Timedelta(days=1), periods=horizon, freq="D")
-    if weights:
-        w = np.asarray(weights)
-        bt_summary = {
-            "holt_winters": float(np.average(hw_scores, weights=w)),
-            "seasonal_naive": float(np.average(naive_scores, weights=w)),
-        }
-    else:
-        bt_summary = {}
-    return NetworkForecast(horizon, dates, by_lane, methods, bt_summary)
+        bt, rel = backtest_detail(hist, horizon, backtest_folds) if backtest_folds else ({}, np.array([]))
+        a = np.abs(rel)
+        band = (
+            {
+                "q80": float(np.quantile(a, 0.80)),
+                "q95": float(np.quantile(a, 0.95)),
+                "samples": int(a.size),
+                "bias": float(rel.mean()),
+            }
+            if a.size
+            else {}
+        )
+        out.append(ProductForecast(prod, fc, method, bt, band))
+    dates = pd.date_range(demand.dates[-1] + pd.Timedelta(days=1), periods=horizon, freq="D")
+    return NetworkForecast(horizon, dates, out, list(demand.lanes), demand.recent_shares())

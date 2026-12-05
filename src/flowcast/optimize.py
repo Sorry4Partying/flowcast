@@ -1,18 +1,20 @@
 """Capacity-aware flow optimizer.
 
-Formulation: path-based multi-commodity min-cost flow, solved as a linear program.
+Formulation: path-based multi-commodity min-cost flow by service level, solved as an LP.
 
-    min  sum_p c_p x_p + sum_a f y_a + M * sum_l u_l
-    s.t. sum_{p in P(l)} x_p + u_l = demand_l                     for each lane l
-         sum_{p ni a} x_p - y_a  <= cap_a                          for each arc a
-         sum_a y_a               <= flex_pool                      (rebalancing budget)
+    min  sum_p c_p x_p + sum_a f y_a + sum_k M_s(k) u_k
+    s.t. sum_{p in P(k)} x_p + u_k = demand_k                     for each commodity k = (o, d, s)
+         sum_{p ni a} x_p - y_a  <= cap_a                          for each arc a (y_a only on air arcs)
+         sum_{p through h} x_p   <= sort_h                         for each hub sort h
+         sum_a y_a               <= flex_pool                      (charter-lift budget)
          x, y, u >= 0
 
-``x_p`` is the volume on path p, ``u_l`` the unserved volume on lane l (penalised) and
-``y_a`` the flexible capacity added to arc a (extra trailers or sort hours drawn from a
-shared pool). Dual values on the arc-capacity rows give the marginal value of one more
-unit of capacity on that arc, which is what a planner needs when deciding where to
-rebalance.
+``P(k)`` holds only paths that keep service level s's time commitment (see ``products.py``):
+1DA gets one overnight-air sort, 2DA/3DA may add a sort, deferred day air and ground-assisted
+legs. ``u_k`` is pieces that miss their commitment, penalised by ``M_s`` per service level, and
+``y_a`` is flexible overnight lift drawn from a shared pool. Duals on the arc and sort rows give
+the marginal value of one more piece of capacity, which is what a planner needs when deciding
+where to add lift.
 
 The model is assembled once in a solver-neutral sparse form (:class:`LinearProgram`)
 and handed to one of two backends:
@@ -29,7 +31,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .network import ArcKey, Lane, Network
+from .network import ArcKey, Commodity, Network, Path, arc_label
+from .products import PRODUCT_BY_CODE
 
 Solver = Literal["glop", "highs"]
 SOLVERS: tuple[Solver, ...] = ("glop", "highs")
@@ -41,14 +44,38 @@ INF = math.inf
 
 @dataclass
 class ArcReport:
-    """Per-arc outcome of a solve."""
+    """Per-arc outcome of a solve. Flows are pieces per day."""
 
     arc: str
     flow: float
     capacity: float
     added: float
     utilization: float
-    marginal_value: float  # cost saved per extra unit of capacity (from LP duals)
+    marginal_value: float  # cost saved per extra piece of capacity (from LP duals)
+    mode: str = "air"
+    by_product: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class HubReport:
+    hub: str
+    throughput: float
+    capacity: float
+    utilization: float
+    marginal_value: float  # cost saved per extra piece of sort capacity
+
+
+@dataclass
+class ProductReport:
+    product: str
+    demand: float
+    served: float
+    unserved: float
+    transport_cost: float
+
+    @property
+    def service_level(self) -> float:
+        return self.served / self.demand if self.demand else 1.0
 
 
 @dataclass
@@ -63,6 +90,8 @@ class OptimizeResult:
     unserved: float
     flex_used: float
     arcs: list[ArcReport] = field(default_factory=list)
+    hubs: list[HubReport] = field(default_factory=list)
+    products: list[ProductReport] = field(default_factory=list)
     path_flows: dict[str, float] = field(default_factory=dict)
     solver: str = "glop"
 
@@ -75,27 +104,49 @@ class OptimizeResult:
         hot = [a for a in self.arcs if a.utilization >= 0.98 or a.marginal_value > 1e-6]
         return sorted(hot, key=lambda a: (-a.marginal_value, -a.utilization))[:top]
 
+    def hot_hubs(self, top: int = 3) -> list[HubReport]:
+        hot = [h for h in self.hubs if h.utilization >= 0.98 or h.marginal_value > 1e-6]
+        return sorted(hot, key=lambda h: (-h.marginal_value, -h.utilization))[:top]
+
     def to_dict(self, top: int = 5) -> dict[str, Any]:
         return {
             "status": self.status,
             "solver": self.solver,
+            "units": "pieces",
             "total_cost": round(self.total_cost, 2),
             "transport_cost": round(self.transport_cost, 2),
-            "demand": round(self.demand, 1),
-            "served": round(self.served, 1),
+            "demand": round(self.demand),
+            "served": round(self.served),
             "unserved": round(self.unserved, 1),
-            "service_level": round(self.service_level, 4),
-            "flex_capacity_used": round(self.flex_used, 1),
+            "service_level": round(self.service_level, 5),
+            "flex_capacity_used": round(self.flex_used),
+            "by_product": [
+                {
+                    "product": p.product,
+                    "demand": round(p.demand),
+                    "unserved": round(p.unserved, 1),
+                    "service_level": round(p.service_level, 5),
+                }
+                for p in self.products
+            ],
             "bottlenecks": [
                 {
                     "arc": a.arc,
                     "utilization": round(a.utilization, 3),
-                    "flow": round(a.flow, 1),
+                    "flow": round(a.flow),
                     "capacity": a.capacity,
-                    "added_capacity": round(a.added, 1),
-                    "marginal_value_per_unit": round(a.marginal_value, 2),
+                    "added_capacity": round(a.added),
+                    "marginal_value_per_piece": round(a.marginal_value, 3),
                 }
                 for a in self.bottlenecks(top)
+            ],
+            "hub_sorts": [
+                {
+                    "hub": h.hub,
+                    "utilization": round(h.utilization, 3),
+                    "marginal_value_per_piece": round(h.marginal_value, 3),
+                }
+                for h in self.hot_hubs()
             ],
         }
 
@@ -233,51 +284,59 @@ def highs_available() -> bool:
 
 def optimize_flows(
     network: Network,
-    lane_volumes: dict[Lane, float],
+    volumes: dict[Commodity, float],
     flex_pool: float = 0.0,
-    flex_cost: float = 1.5,
-    unserved_penalty: float = 60.0,
+    flex_cost: float = 0.9,
     capacity_overrides: dict[ArcKey, float] | None = None,
+    sort_overrides: dict[str, float] | None = None,
     solver: Solver = "glop",
 ) -> OptimizeResult:
-    """Route forecast lane volumes through the network at minimum cost.
+    """Route forecast pieces per (origin, destination, product) through the network at minimum cost.
 
     Args:
         network: the network to plan on.
-        lane_volumes: units to move per (origin, destination) lane.
-        flex_pool: total flexible capacity (units/day) the optimizer may add across arcs.
-        flex_cost: cost per unit of flexible capacity used.
-        unserved_penalty: cost per unit of volume left unserved; keep it above any path cost.
+        volumes: pieces to move per commodity ``(origin, dest, product)``.
+        flex_pool: total flexible overnight-air lift (pieces/day) the optimizer may add across air arcs.
+        flex_cost: cost per piece of flexible lift used.
         capacity_overrides: per-arc capacity replacements for what-if analysis.
+        sort_overrides: per-hub sort capacity replacements (e.g. a weather-reduced sort).
         solver: ``"glop"`` (OR-Tools) or ``"highs"`` (highspy).
     """
     caps = {k: a.capacity for k, a in network.arcs.items()}
-    if capacity_overrides:
-        caps.update(capacity_overrides)
+    caps.update(capacity_overrides or {})
+    sorts = dict(network.sort_capacity)
+    sorts.update(sort_overrides or {})
 
     lp = LinearProgram()
-    path_cols: list[tuple[list[str], int]] = []
-    unserved_cols: list[int] = []
+    path_cols: list[tuple[Commodity, Path, int]] = []
+    unserved_cols: list[tuple[str, int]] = []
     arc_terms: dict[ArcKey, list[int]] = {k: [] for k in network.arcs}
+    hub_terms: dict[str, list[int]] = {h: [] for h in network.hubs}
 
-    for (o, d), vol in lane_volumes.items():
-        u = lp.add_col(unserved_penalty)
-        unserved_cols.append(u)
+    for (o, d, code), vol in volumes.items():
+        prod = PRODUCT_BY_CODE[code]
+        u = lp.add_col(prod.unserved_penalty)
+        unserved_cols.append((code, u))
         coefs = {u: 1.0}
-        for p in network.paths(o, d):
+        for p in network.paths(o, d, prod):
             j = lp.add_col(network.path_cost(p))
-            path_cols.append((p, j))
+            path_cols.append(((o, d, code), p, j))
             coefs[j] = 1.0
-            for a, b in zip(p, p[1:], strict=False):
-                arc_terms[(a, b)].append(j)
+            for a in p:
+                arc_terms[a].append(j)
+            for a in p[:-1]:
+                hub_terms[a[1]].append(j)
         lp.add_row(coefs, vol, vol)
 
-    flex_cols = {k: lp.add_col(flex_cost) for k in network.arcs}
+    air_arcs = [k for k, a in network.arcs.items() if a.mode == "air"]
+    flex_cols = {k: lp.add_col(flex_cost) for k in air_arcs}
     cap_rows: dict[ArcKey, int] = {}
     for k, terms in arc_terms.items():
         coefs = dict.fromkeys(terms, 1.0)
-        coefs[flex_cols[k]] = -1.0
+        if k in flex_cols:
+            coefs[flex_cols[k]] = -1.0
         cap_rows[k] = lp.add_row(coefs, -INF, caps[k])
+    sort_rows = {h: lp.add_row(dict.fromkeys(t, 1.0), -INF, sorts[h]) for h, t in hub_terms.items()}
     lp.add_row(dict.fromkeys(flex_cols.values(), 1.0), -INF, max(0.0, flex_pool))
 
     sol = solve_lp(lp, solver)
@@ -285,20 +344,31 @@ def optimize_flows(
         return OptimizeResult(sol.status, math.nan, math.nan, 0.0, 0.0, 0.0, 0.0, solver=solver)
 
     x = sol.x
-    demand = float(sum(lane_volumes.values()))
-    unserved = sum(x[j] for j in unserved_cols)
+    demand = float(sum(volumes.values()))
+    prod_demand: dict[str, float] = {}
+    for (_, _, code), v in volumes.items():
+        prod_demand[code] = prod_demand.get(code, 0.0) + v
+    prod_unserved: dict[str, float] = dict.fromkeys(prod_demand, 0.0)
+    for code, j in unserved_cols:
+        prod_unserved[code] += x[j]
+    prod_cost: dict[str, float] = dict.fromkeys(prod_demand, 0.0)
+    arc_prod: dict[ArcKey, dict[str, float]] = {k: {} for k in network.arcs}
     transport = 0.0
     path_flows: dict[str, float] = {}
-    for p, j in path_cols:
+    for (_, _, code), p, j in path_cols:
         if x[j] > 1e-6:
-            transport += x[j] * network.path_cost(p)
-            key = "-".join(p)
+            c = x[j] * network.path_cost(p)
+            transport += c
+            prod_cost[code] += c
+            key = " ".join(arc_label(a) for a in p)
             path_flows[key] = path_flows.get(key, 0.0) + x[j]
+            for a in p:
+                arc_prod[a][code] = arc_prod[a].get(code, 0.0) + x[j]
 
     reports = []
     for k, arc in network.arcs.items():
         flow = sum(x[j] for j in arc_terms[k])
-        added = x[flex_cols[k]]
+        added = x[flex_cols[k]] if k in flex_cols else 0.0
         cap = caps[k]
         reports.append(
             ArcReport(
@@ -308,9 +378,15 @@ def optimize_flows(
                 added=added,
                 utilization=flow / (cap + added) if cap + added > 0 else 0.0,
                 marginal_value=max(0.0, -sol.row_dual[cap_rows[k]]),
+                mode=arc.mode,
+                by_product=arc_prod[k],
             )
         )
-
+    hubs = []
+    for h, row in sort_rows.items():
+        thr = sum(x[j] for j in hub_terms[h])
+        hubs.append(HubReport(h, thr, sorts[h], thr / sorts[h] if sorts[h] else 0.0, max(0.0, -sol.row_dual[row])))
+    unserved = sum(prod_unserved.values())
     return OptimizeResult(
         status=sol.status,
         total_cost=sol.objective,
@@ -320,6 +396,11 @@ def optimize_flows(
         unserved=unserved,
         flex_used=sum(x[j] for j in flex_cols.values()),
         arcs=reports,
+        hubs=hubs,
+        products=[
+            ProductReport(c, prod_demand[c], prod_demand[c] - prod_unserved[c], prod_unserved[c], prod_cost[c])
+            for c in prod_demand
+        ],
         path_flows=path_flows,
         solver=solver,
     )
@@ -327,19 +408,19 @@ def optimize_flows(
 
 def what_if_capacity(
     network: Network,
-    lane_volumes: dict[Lane, float],
+    volumes: dict[Commodity, float],
     arc: ArcKey,
     delta: float,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Re-solve with capacity on one arc changed by ``delta`` and report the impact."""
+    """Re-solve with capacity on one arc changed by ``delta`` pieces and report the impact."""
     if arc not in network.arcs:
-        raise ValueError(f"unknown arc {arc[0]}->{arc[1]}")
-    base = optimize_flows(network, lane_volumes, **kwargs)
+        raise ValueError(f"unknown arc {arc_label(arc)}")
+    base = optimize_flows(network, volumes, **kwargs)
     new_cap = max(0.0, network.arcs[arc].capacity + delta)
-    alt = optimize_flows(network, lane_volumes, capacity_overrides={arc: new_cap}, **kwargs)
+    alt = optimize_flows(network, volumes, capacity_overrides={arc: new_cap}, **kwargs)
     return {
-        "arc": f"{arc[0]}->{arc[1]}",
+        "arc": arc_label(arc),
         "capacity_before": network.arcs[arc].capacity,
         "capacity_after": new_cap,
         "total_cost_before": round(base.total_cost, 2),

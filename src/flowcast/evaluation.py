@@ -8,15 +8,17 @@ Two families of cases:
   set (``flowcast eval --live``) the *same* cases score Grok, which is the point of the
   harness.
 * **Optimizer cases** check mathematical invariants of the LP on the synthetic network:
-  demand conservation, capacity feasibility, flex-pool budget, complementary slackness of
-  the reported marginal values, monotonicity under more capacity / more demand, and
-  agreement between the GLOP and HiGHS backends.
+  demand conservation, arc and hub-sort capacity, flex-pool budget, complementary slackness
+  of the reported marginal values, monotonicity under more capacity / more demand, service
+  commitments on every candidate path, hub-weather rerouting, and agreement between the
+  GLOP and HiGHS backends.
 
 Run with ``flowcast eval`` (exit code 1 on any failure).
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from collections.abc import Callable
@@ -24,8 +26,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .agent import Backend, FlowCastAgent, MockPlanner, make_backend
-from .network import Lane
+from .network import Commodity, parse_arc
 from .optimize import OptimizeResult, Solver, highs_available, optimize_flows, what_if_capacity
+from .products import PRODUCTS
 from .tools import PlanningSession
 
 TOL = 1e-6
@@ -47,28 +50,35 @@ AGENT_CASES: tuple[AgentCase, ...] = (
         "Give me the volume forecast for next week.",
         ("forecast_volume",),
         must_not_call=("what_if_capacity",),
-        answer_contains=("peak day",),
+        answer_contains=("peak day", "1DA"),
     ),
     AgentCase(
         "network-size",
-        "How big is the network? How many hubs do we have?",
+        "How big is the network? How many hubs and gateways do we have?",
         ("network_summary",),
         must_not_call=("optimize_network",),
-        answer_contains=("hubs",),
+        answer_contains=("hubs", "gateways"),
     ),
     AgentCase(
         "what-if-add",
-        "What happens to cost if we add 100 units on H1->D1?",
+        "What happens to cost if we add 50,000 pieces of capacity on SDF->SEA?",
         ("what_if_capacity",),
-        expect_args={"what_if_capacity": {"arc": "H1->D1", "delta": 100}},
-        answer_contains=("H1->D1",),
+        expect_args={"what_if_capacity": {"arc": "SDF->SEA", "delta": 50_000}},
+        answer_contains=("SDF->SEA",),
     ),
     AgentCase(
         "what-if-cut",
-        "What if O3->D2 loses 50 units of capacity?",
+        "What if ORD->SDF loses 30k pieces of capacity?",
         ("what_if_capacity",),
-        expect_args={"what_if_capacity": {"arc": "O3->D2", "delta": -50}},
-        answer_contains=("O3->D2",),
+        expect_args={"what_if_capacity": {"arc": "ORD->SDF", "delta": -30_000}},
+        answer_contains=("ORD->SDF",),
+    ),
+    AgentCase(
+        "what-if-ground",
+        "What if we cut CVG->IND:ground by 10,000 pieces?",
+        ("what_if_capacity",),
+        expect_args={"what_if_capacity": {"arc": "CVG->IND:ground", "delta": -10_000}},
+        answer_contains=("CVG->IND:ground",),
     ),
     AgentCase(
         "stress-pct",
@@ -86,10 +96,18 @@ AGENT_CASES: tuple[AgentCase, ...] = (
     ),
     AgentCase(
         "flex-alloc",
-        "We have 250 units of flex capacity. Where should it go?",
+        "We have 250,000 pieces of flex lift. Where should it go?",
         ("optimize_network",),
-        expect_args={"optimize_network": {"flex_capacity": 250}},
+        expect_args={"optimize_network": {"flex_capacity": 250_000}},
         answer_contains=("flex",),
+    ),
+    AgentCase(
+        "hub-weather",
+        "A storm hits MEM and its sort capacity is down 40%. What happens to service?",
+        ("optimize_network",),
+        must_not_call=("what_if_capacity",),
+        expect_args={"optimize_network": {"weather_hub": "MEM", "sort_capacity_pct": 60}},
+        answer_contains=("Weather at MEM",),
     ),
     AgentCase(
         "playbook-surge",
@@ -99,10 +117,10 @@ AGENT_CASES: tuple[AgentCase, ...] = (
         answer_contains=("surge",),
     ),
     AgentCase(
-        "playbook-bypass",
-        "How should we respond to a saturated direct bypass arc?",
+        "playbook-ground",
+        "How should we respond to a saturated ground-assisted leg?",
         ("search_playbook",),
-        answer_contains=("bypass",),
+        answer_contains=("ground",),
     ),
     AgentCase(
         "full-plan",
@@ -118,7 +136,7 @@ AGENT_CASES: tuple[AgentCase, ...] = (
     ),
     AgentCase(
         "bottleneck-value",
-        "Which arc is the biggest bottleneck and what is one more unit of capacity worth?",
+        "Which arc is the biggest bottleneck and what is one more piece of capacity worth?",
         ("optimize_network",),
         answer_contains=("marginal value",),
     ),
@@ -166,14 +184,17 @@ def _check_invariants(res: OptimizeResult, flex_pool: float) -> list[str]:
     out = []
     if res.status != "optimal":
         return [f"status {res.status}"]
-    if abs(res.served + res.unserved - res.demand) > 1e-4:
+    if abs(res.served + res.unserved - res.demand) > 1e-6 * max(1.0, res.demand):
         out.append("demand not conserved")
     for a in res.arcs:
-        if a.flow > a.capacity + a.added + 1e-4:
+        if a.flow > a.capacity + a.added + 1e-3:
             out.append(f"{a.arc} over capacity")
-        if a.marginal_value > 1e-4 and a.flow < a.capacity + a.added - 1e-3:
+        if a.marginal_value > 1e-4 and a.flow < a.capacity + a.added - 1.0:
             out.append(f"{a.arc} has marginal value but slack (complementary slackness)")
-    if res.flex_used > flex_pool + 1e-4:
+    for h in res.hubs:
+        if h.throughput > h.capacity + 1e-3:
+            out.append(f"hub {h.hub} over sort capacity")
+    if res.flex_used > flex_pool + 1e-3:
         out.append("flex pool exceeded")
     return out
 
@@ -183,66 +204,96 @@ def _optimizer_cases(session: PlanningSession) -> list[tuple[str, Callable[[], l
     _, peak = session.volumes("peak")
     net = session.network
 
-    def scaled(m: float) -> dict[Lane, float]:
+    def scaled(m: float) -> dict[Commodity, float]:
         return {k: v * m for k, v in peak.items()}
 
     def invariants(mult: float, flex: float, solver: Solver) -> Callable[[], list[str]]:
         return lambda: _check_invariants(optimize_flows(net, scaled(mult), flex_pool=flex, solver=solver), flex)
 
     def more_flex_never_hurts() -> list[str]:
-        costs = [optimize_flows(net, peak, flex_pool=f).total_cost for f in (0, 100, 300, 600)]
-        return [] if all(b <= a + TOL for a, b in zip(costs, costs[1:], strict=False)) else [f"costs {costs}"]
+        costs = [optimize_flows(net, peak, flex_pool=f).total_cost for f in (0, 50_000, 150_000, 300_000)]
+        return [] if all(b <= a + TOL for a, b in itertools.pairwise(costs)) else [f"costs {costs}"]
 
     def more_demand_costs_more() -> list[str]:
         costs = [optimize_flows(net, scaled(m)).total_cost for m in (0.8, 1.0, 1.2, 1.4)]
-        return [] if all(b >= a - TOL for a, b in zip(costs, costs[1:], strict=False)) else [f"costs {costs}"]
+        return [] if all(b >= a - TOL for a, b in itertools.pairwise(costs)) else [f"costs {costs}"]
 
     def capacity_add_never_hurts() -> list[str]:
         base = optimize_flows(net, peak)
         out = []
         for b in base.bottlenecks(3):
-            src, dst = b.arc.split("->")
-            w = what_if_capacity(net, peak, (src, dst), 50)
-            if w["cost_delta"] > TOL:
-                out.append(f"{b.arc}: +50 raised cost by {w['cost_delta']}")
+            w = what_if_capacity(net, peak, parse_arc(b.arc), 5_000)
+            if w["cost_delta"] > 1e-3:
+                out.append(f"{b.arc}: +5,000 raised cost by {w['cost_delta']}")
         return out
 
     def dual_predicts_small_change() -> list[str]:
-        """For a tiny capacity increase the cost drop should match the marginal value."""
+        """For a small capacity increase the cost drop should match the marginal value."""
         base = optimize_flows(net, peak)
         top = base.bottlenecks(1)[0]
-        src, dst = top.arc.split("->")
-        eps = 0.5
-        w = what_if_capacity(net, peak, (src, dst), eps)
+        eps = 10.0
+        w = what_if_capacity(net, peak, parse_arc(top.arc), eps)
         predicted = -top.marginal_value * eps
-        return [] if abs(w["cost_delta"] - predicted) <= 0.05 + 1e-6 else [f"{w['cost_delta']} vs {predicted:.3f}"]
+        return [] if abs(w["cost_delta"] - predicted) <= 0.5 else [f"{w['cost_delta']} vs {predicted:.3f}"]
 
     def surge_creates_unserved() -> list[str]:
         r = optimize_flows(net, scaled(1.6))
         return [] if r.unserved > 0 else ["expected unserved volume at 1.6x demand"]
 
+    def commitments_respected() -> list[str]:
+        """Every candidate path keeps its service level's time commitment."""
+        out = []
+        for prod in PRODUCTS:
+            for o, d in net.lanes:
+                for p in net.paths(o, d, prod):
+                    if len(p) - 1 > prod.max_sorts:
+                        out.append(f"{prod.code} {o}->{d}: {len(p) - 1} sorts")
+                    for a in p:
+                        arc = net.arcs[a]
+                        if arc.mode not in prod.modes or (arc.mode == "ground" and arc.km > prod.ground_km):
+                            out.append(f"{prod.code} {o}->{d} uses {arc.label}")
+        return out[:5]
+
+    def weather_reroutes() -> list[str]:
+        """Cutting one super-hub's sort pushes volume to the other super-hub and never over the cut."""
+        base = optimize_flows(net, peak)
+        cut = net.sort_capacity["MEM"] * 0.6
+        alt = optimize_flows(net, peak, sort_overrides={"MEM": cut})
+        thr = {h.hub: h.throughput for h in base.hubs}
+        thr_alt = {h.hub: h.throughput for h in alt.hubs}
+        out = []
+        if thr_alt["MEM"] > cut + 1e-3:
+            out.append("MEM sort above weather capacity")
+        if thr_alt["SDF"] < thr["SDF"] - 1e-3:
+            out.append("SDF did not absorb any volume")
+        if alt.total_cost < base.total_cost - TOL:
+            out.append("weather lowered cost")
+        return out
+
     cases: list[tuple[str, Callable[[], list[str]]]] = [
         ("invariants-base-glop", invariants(1.0, 0, "glop")),
-        ("invariants-flex300-glop", invariants(1.0, 300, "glop")),
+        ("invariants-flex300k-glop", invariants(1.0, 300_000, "glop")),
         ("invariants-surge1.4-glop", invariants(1.4, 0, "glop")),
         ("monotone-flex", more_flex_never_hurts),
         ("monotone-demand", more_demand_costs_more),
         ("what-if-add-capacity", capacity_add_never_hurts),
         ("dual-predicts-cost", dual_predicts_small_change),
         ("surge-unserved", surge_creates_unserved),
+        ("service-commitments", commitments_respected),
+        ("hub-weather-reroutes", weather_reroutes),
     ]
     if highs_available():
 
         def solvers_agree() -> list[str]:
             out = []
-            for m, f in ((1.0, 0), (1.0, 300), (1.4, 0)):
+            for m, f in ((1.0, 0), (1.0, 300_000), (1.4, 0)):
                 a = optimize_flows(net, scaled(m), flex_pool=f, solver="glop").total_cost
                 b = optimize_flows(net, scaled(m), flex_pool=f, solver="highs").total_cost
                 if abs(a - b) > 1e-6 * max(1.0, abs(a)):
                     out.append(f"x{m} flex {f}: glop {a:.4f} != highs {b:.4f}")
             return out
 
-        cases += [("invariants-flex300-highs", invariants(1.0, 300, "highs")), ("glop-highs-agree", solvers_agree)]
+        cases += [("invariants-flex300k-highs", invariants(1.0, 300_000, "highs")), ("glop-highs-agree", solvers_agree)]
     return cases
 
 
@@ -262,9 +313,9 @@ def run_suite(session: PlanningSession | None = None, backend: Backend | None = 
 def format_report(results: list[CaseResult], backend_name: str) -> str:
     passed = sum(r.passed for r in results)
     lines = [f"FlowCast eval ({backend_name}): {passed}/{len(results)} passed", ""]
-    lines.append(f"{'family':<10} {'case':<26} {'result':<6} detail")
+    lines.append(f"{'family':<10} {'case':<27} {'result':<6} detail")
     for r in results:
-        lines.append(f"{r.family:<10} {r.id:<26} {'PASS' if r.passed else 'FAIL':<6} {r.detail}")
+        lines.append(f"{r.family:<10} {r.id:<27} {'PASS' if r.passed else 'FAIL':<6} {r.detail}")
     return "\n".join(lines)
 
 

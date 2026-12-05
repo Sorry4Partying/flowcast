@@ -8,16 +8,13 @@ and always return JSON-serialisable dicts.
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-import pandas as pd
-
-from .demand import generate_demand
+from .demand import DemandHistory, generate_demand
 from .forecast import NetworkForecast, forecast_network
-from .network import Lane, Network, generate_network
+from .network import Commodity, Network, generate_network, parse_arc
 from .optimize import OptimizeResult, Solver, optimize_flows, what_if_capacity
 from .rag import KnowledgeBase
 
@@ -27,27 +24,25 @@ class PlanningSession:
     """Holds the network, demand history and the latest forecast / plan."""
 
     network: Network
-    demand: pd.DataFrame
+    demand: DemandHistory
     kb: KnowledgeBase = field(default_factory=KnowledgeBase)
     forecast: NetworkForecast | None = None
     plan: OptimizeResult | None = None
     plan_day: int | None = None
-    backtest_folds: int = 3
+    backtest_folds: int = 6
     solver: Solver = "glop"
 
     @classmethod
-    def synthetic(cls, seed: int = 7, days: int = 120, **kw: Any) -> PlanningSession:
+    def synthetic(cls, seed: int = 7, days: int = 182, **kw: Any) -> PlanningSession:
         net = generate_network(seed=seed)
         return cls(network=net, demand=generate_demand(net, days=days, seed=seed + 4), **kw)
 
     def ensure_forecast(self, horizon: int = 7) -> NetworkForecast:
         if self.forecast is None or self.forecast.horizon != horizon:
-            self.forecast = forecast_network(
-                self.demand, self.network.lanes, horizon, backtest_folds=self.backtest_folds
-            )
+            self.forecast = forecast_network(self.demand, horizon, backtest_folds=self.backtest_folds)
         return self.forecast
 
-    def volumes(self, day: int | str = "peak", multiplier: float = 1.0) -> tuple[int, dict[Lane, float]]:
+    def volumes(self, day: int | str = "peak", multiplier: float = 1.0) -> tuple[int, dict[Commodity, float]]:
         fc = self.ensure_forecast(self.forecast.horizon if self.forecast else 7)
         idx = fc.peak_day_index() if day == "peak" else int(day)
         idx = max(0, min(idx, fc.horizon - 1))
@@ -62,20 +57,14 @@ class Tool:
     fn: Callable[..., dict[str, Any]]
 
 
-def _parse_arc(label: str) -> tuple[str, str]:
-    a, _, b = label.replace(" ", "").partition("->")
-    if not a or not b:
-        raise ValueError(f"arc must look like 'H1->D3', got {label!r}")
-    return a, b
-
-
 def build_tools(session: PlanningSession) -> dict[str, Tool]:
     def network_summary() -> dict[str, Any]:
-        hist = session.demand.groupby("date")["volume"].sum()
+        nat = session.demand.national_frame()
         return {
             **session.network.summary(),
-            "history_days": int(hist.size),
-            "avg_daily_volume_last_28d": round(float(hist.tail(28).mean()), 1),
+            "history_days": int(len(nat)),
+            "avg_daily_pieces_last_28d": {c: round(float(v)) for c, v in nat.tail(28).mean().items()},
+            "units": "pieces",
             "data": "synthetic",
         }
 
@@ -83,38 +72,66 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
         fc = session.ensure_forecast(int(horizon_days))
         totals = fc.daily_totals()
         peak = fc.peak_day_index()
-        lane_tot = sorted(
-            ((f"{o}->{d}", float(v.sum())) for (o, d), v in fc.by_lane.items()),
-            key=lambda x: -x[1],
-        )[: int(top_lanes)]
+        lane_vol: dict[str, float] = {}
+        for (o, d, _), v in fc.lane_volumes(peak).items():
+            lane_vol[f"{o}->{d}"] = lane_vol.get(f"{o}->{d}", 0.0) + v
+        top = sorted(lane_vol.items(), key=lambda x: -x[1])[: int(top_lanes)]
         return {
             "horizon_days": fc.horizon,
+            "units": "pieces",
             "daily_totals": {
-                d.strftime("%Y-%m-%d (%a)"): round(float(v), 1) for d, v in zip(fc.dates, totals, strict=True)
+                d.strftime("%Y-%m-%d (%a)"): round(float(v)) for d, v in zip(fc.dates, totals, strict=True)
+            },
+            "by_product": {
+                pf.product.code: {
+                    "name": pf.product.name,
+                    "daily": [round(float(v)) for v in pf.values],
+                    "method": pf.method,
+                    "backtest_wape": {k: round(v, 4) for k, v in pf.backtest_wape.items()},
+                    "band_q80_q95": [
+                        round(pf.band.get("q80", float("nan")), 4),
+                        round(pf.band.get("q95", float("nan")), 4),
+                    ],
+                }
+                for pf in fc.products
             },
             "peak_day": {"index": peak, "date": fc.dates[peak].strftime("%Y-%m-%d (%a)")},
-            "top_lanes": [{"lane": lane, "volume": round(v, 1)} for lane, v in lane_tot],
+            "top_lanes_on_peak_day": [{"lane": lane, "pieces": round(v)} for lane, v in top],
             "backtest_wape": {k: round(v, 4) for k, v in fc.backtest_wape.items()},
-            "methods": dict(Counter(fc.methods.values())),
+            "data": "synthetic",
         }
 
     def optimize_network(
-        day: int | str = "peak", flex_capacity: float = 0.0, demand_multiplier: float = 1.0
+        day: int | str = "peak",
+        flex_capacity: float = 0.0,
+        demand_multiplier: float = 1.0,
+        weather_hub: str | None = None,
+        sort_capacity_pct: float = 100.0,
     ) -> dict[str, Any]:
         idx, vols = session.volumes(day, float(demand_multiplier))
-        res = optimize_flows(session.network, vols, flex_pool=float(flex_capacity), solver=session.solver)
+        sort_overrides = None
+        if weather_hub:
+            hub = weather_hub.upper()
+            if hub not in session.network.sort_capacity:
+                raise ValueError(f"unknown hub {weather_hub!r}; hubs are {session.network.hubs}")
+            sort_overrides = {hub: session.network.sort_capacity[hub] * float(sort_capacity_pct) / 100}
+        res = optimize_flows(
+            session.network, vols, flex_pool=float(flex_capacity), sort_overrides=sort_overrides, solver=session.solver
+        )
         session.plan, session.plan_day = res, idx
         assert session.forecast is not None
         return {
             "day": session.forecast.dates[idx].strftime("%Y-%m-%d (%a)"),
             "flex_capacity_pool": float(flex_capacity),
             "demand_multiplier": float(demand_multiplier),
+            "weather_hub": weather_hub.upper() if weather_hub else None,
+            "sort_capacity_pct": float(sort_capacity_pct) if weather_hub else 100.0,
             **res.to_dict(),
         }
 
     def what_if(arc: str, delta: float, day: int | str = "peak") -> dict[str, Any]:
         _, vols = session.volumes(day)
-        return what_if_capacity(session.network, vols, _parse_arc(arc), float(delta), solver=session.solver)
+        return what_if_capacity(session.network, vols, parse_arc(arc), float(delta), solver=session.solver)
 
     def search_playbook(query: str, k: int = 3) -> dict[str, Any]:
         hits = session.kb.search(query, int(k))
@@ -126,15 +143,17 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
     specs = [
         Tool(
             "network_summary",
-            "Describe the logistics network: node counts, arcs, lanes and recent volume.",
+            "Describe the air network: super-hubs, regional hubs, gateways, arcs by mode, hub sort "
+            "capacity and recent daily pieces per service level (1DA, 2DA, 3DA).",
             {"type": "object", "properties": {}, "additionalProperties": False},
             network_summary,
         ),
         Tool(
             "forecast_volume",
-            "Forecast lane-level volume for the next N days (Holt-Winters with a "
-            "seasonal-naive fallback). Returns daily totals, the peak day, top lanes "
-            "and backtest WAPE versus seasonal naive.",
+            "Forecast daily pieces per service level for the next N days (Holt-Winters with a "
+            "seasonal-naive fallback, allocated to lanes by recent share). Returns per-product and "
+            "total daily pieces, the peak day, top lanes, backtest WAPE versus seasonal naive and "
+            "empirical error bands.",
             {
                 "type": "object",
                 "properties": {
@@ -147,9 +166,11 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
         ),
         Tool(
             "optimize_network",
-            "Solve the capacity-constrained min-cost flow for one forecast day. Optionally "
-            "allocate a pool of flexible capacity and stress-test with a demand multiplier. "
-            "Returns cost, service level and bottleneck arcs ranked by marginal value.",
+            "Solve the multi-commodity min-cost flow by service level for one forecast day, "
+            "respecting each level's time commitment (1DA: one overnight-air sort). Optionally add "
+            "a pool of flexible overnight lift (pieces), stress-test with a demand multiplier, or "
+            "cut one hub's sort capacity (weather). Returns cost, service level per product, "
+            "bottleneck arcs and hub sorts ranked by marginal value per piece.",
             {
                 "type": "object",
                 "properties": {
@@ -158,8 +179,10 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
                         "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string", "enum": ["peak"]}],
                         "default": "peak",
                     },
-                    "flex_capacity": {"type": "number", "minimum": 0, "default": 0},
+                    "flex_capacity": {"type": "number", "minimum": 0, "default": 0, "description": "pieces/day"},
                     "demand_multiplier": {"type": "number", "minimum": 0.1, "maximum": 3, "default": 1},
+                    "weather_hub": {"type": "string", "description": "hub code whose sort is reduced, e.g. 'MEM'"},
+                    "sort_capacity_pct": {"type": "number", "minimum": 0, "maximum": 100, "default": 100},
                 },
                 "additionalProperties": False,
             },
@@ -167,8 +190,9 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
         ),
         Tool(
             "what_if_capacity",
-            "Re-solve with capacity on one arc changed by `delta` units/day and report the "
-            "cost and service impact. Arc format: 'H1->D3'.",
+            "Re-solve with capacity on one arc changed by `delta` pieces/day and report the cost "
+            "and service impact. Arc format: 'ORD->SDF' (overnight air), 'ORD->RFD:ground' or "
+            "'ONT->SDF:day'.",
             {
                 "type": "object",
                 "properties": {

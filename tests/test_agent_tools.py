@@ -22,7 +22,8 @@ def test_tools_return_json(session):
     for name, args in [
         ("network_summary", {}),
         ("forecast_volume", {"horizon_days": 7}),
-        ("optimize_network", {"day": "peak", "flex_capacity": 50}),
+        ("optimize_network", {"day": "peak", "flex_capacity": 50_000}),
+        ("optimize_network", {"day": "peak", "weather_hub": "MEM", "sort_capacity_pct": 60}),
         ("search_playbook", {"query": "surge buffer"}),
     ]:
         out = call_tool(tools, name, args)
@@ -52,15 +53,16 @@ def test_agent_loop_offline(session):
     assert tools_used[0] == "forecast_volume"
     assert tools_used.count("optimize_network") == 2  # base plan + flex plan
     assert "search_playbook" in tools_used
-    assert "Peak plan" in result.answer and "Rebalancing" in result.answer
+    assert "Peak plan" in result.answer and "M pieces" in result.answer
 
 
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("add 120 units on H2->D4", ("H2->D4", 120.0)),
-        ("what if H1 -> D3 loses 40?", ("H1->D3", -40.0)),
-        ("cut O2->H1 by 25 units", ("O2->H1", -25.0)),
+        ("add 50,000 pieces on SDF->SEA", ("SDF->SEA", 50000.0)),
+        ("what if ORD -> SDF loses 30k?", ("ORD->SDF", -30000.0)),
+        ("cut CVG->IND:ground by 10,000", ("CVG->IND:ground", -10000.0)),
+        ("add 1.2 million on MEM->LAX", ("MEM->LAX", 1200000.0)),
     ],
 )
 def test_parse_intent_what_if(question, expected):
@@ -70,7 +72,9 @@ def test_parse_intent_what_if(question, expected):
 def test_parse_intent_multiplier_and_flex():
     assert parse_intent("demand 20% hot").multiplier == pytest.approx(1.2)
     assert parse_intent("stress at 1.75x").multiplier == pytest.approx(1.75)
-    assert parse_intent("we have 400 units of flex").flex == 400
+    assert parse_intent("we have 300k pieces of flex lift").flex == 300000
+    assert parse_intent("MEM sort at 70% because of weather").weather == ("MEM", 70.0)
+    assert parse_intent("storm at SDF, sort down 25%").weather == ("SDF", 75.0)
     assert parse_intent("what does the playbook say about surges?").multiplier is None
     open_q = parse_intent("hello")
     assert open_q.summary and open_q.forecast and open_q.plan

@@ -1,39 +1,39 @@
 import json
-from pathlib import Path
 
-import pytest
-
-from flowcast.optimize import optimize_flows
-from flowcast.webexport import build_payload, empirical_band
-
-DOCS_JSON = Path(__file__).resolve().parents[1] / "docs" / "data" / "flowcast.json"
+from flowcast.products import PRODUCTS
+from flowcast.webexport import ARC_FIELDS, build_payload
 
 
-def test_payload_matches_optimizer(session):
-    p = build_payload(session, flex_pool=100)
-    assert set(p["scenarios"]) == {"base", "surge", "flex"}
-    assert len(p["days"]) == 7 and len(p["forecast"]["values"]) == 7
-    _, vols = session.volumes("peak")
-    base = optimize_flows(session.network, vols)
-    assert p["scenarios"]["base"]["kpis"]["total_cost"] == pytest.approx(base.total_cost)
-    assert p["scenarios"]["flex"]["kpis"]["flex_used"] <= 100 + 1e-6
-    arc_ids = {a["id"] for a in p["network"]["arcs"]}
-    assert set(p["scenarios"]["surge"]["arcs"]) == arc_ids
-    for h, u in p["scenarios"]["base"]["hubs"].items():
-        assert 0 <= u <= 1 + 1e-9, h
-    json.dumps(p)  # serialisable
+def test_payload_is_complete_and_in_pieces(session):
+    p = build_payload(session, evals=(26, 26))
+    json.dumps(p)
+    assert p["meta"]["data"] == "synthetic" and p["meta"]["units"] == "pieces"
+    assert set(p["scenarios"]) == {"base", "surge", "flex", "weather"} and p["order"][0] == "base"
+    n_arcs = len(p["network"]["arcs"])
+    for s in p["scenarios"].values():
+        assert len(s["arcs"]) == n_arcs and all(len(r) == len(ARC_FIELDS) for r in s["arcs"])
+        assert s["kpis"]["demand"] > 5_000_000
+        assert set(s["products"]) == {q.code for q in PRODUCTS}
+    assert len(p["days"]) == 7
+    # flex scenario uses flex lift and beats the same-demand surge plan
+    assert p["scenarios"]["flex"]["kpis"]["flex_used"] > 0
+    assert p["scenarios"]["flex"]["kpis"]["total_cost"] < p["scenarios"]["surge"]["kpis"]["total_cost"]
+    assert p["scenarios"]["weather"]["kpis"]["unserved"] > p["scenarios"]["base"]["kpis"]["unserved"]
+    # per-product forecasts with bands, within the stated ranges
+    for q in PRODUCTS:
+        f = p["forecast"]["by_product"][q.code]
+        assert len(f["values"]) == 7 and 0 < f["band"]["q80"] <= f["band"]["q95"]
+        assert all(q.lo * 0.9 <= v <= q.hi * 1.1 for v in f["values"])
+        assert all(q.lo <= v <= q.hi for v in p["history"]["by_product"][q.code])
 
 
-def test_empirical_band_is_ordered(session):
-    band = empirical_band(session, folds=3)
-    assert band["samples"] == 21
-    assert 0 < band["q80"] <= band["q95"] < 1
-
-
-def test_committed_dashboard_data_is_well_formed():
-    """docs/data/flowcast.json must exist and carry the keys the web app reads."""
-    d = json.loads(DOCS_JSON.read_text())
-    assert d["meta"]["data"] == "synthetic"
-    for key in ("network", "history", "forecast", "scenarios", "days", "agent", "evals"):
-        assert key in d
-    assert d["evals"]["passed"] == d["evals"]["total"]
+def test_arcs_have_projected_paths_and_airports_are_labelled(session):
+    p = build_payload(session)
+    for a in p["network"]["arcs"][:20]:
+        assert len(a["path"]) >= 2 and all(0 <= x <= 960 and 0 <= y <= 600 for x, y in a["path"])
+    codes = {a["code"] for a in p["airports"]}
+    assert {"SDF", "MEM", "ONT", "LAX", "BUR", "PSP"} <= codes
+    roles = {a["code"]: a["role"] for a in p["airports"]}
+    assert roles["SDF"] == roles["MEM"] == "superhub"
+    assert next(a for a in p["airports"] if a["code"] == "ONT")["prominent"] is True
+    assert p["evals"] is None

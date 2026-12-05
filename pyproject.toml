@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "flowcast"
-version = "0.2.0"
-description = "Agentic volume forecasting and flow optimization for logistics networks, powered by Grok + OR-Tools."
+version = "0.3.0"
+description = "Agentic forecasting and flow optimization for a national air network (millions of pieces, three service levels), powered by Grok + OR-Tools."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

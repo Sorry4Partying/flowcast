@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-04
+
+### Added
+- Continental US geography: vendored us-atlas state outlines, an in-repo Albers equal-area projection,
+  great-circle arcs and 65 real cargo airports (FAA CY2023 ranks, OurAirports coordinates) with
+  every major California airport. `scripts/build_geo.py` rebuilds the package data and basemap.
+- Three air service levels (`products.py`): Next-Day Air (1DA) 1.0M–2.0M pieces/day, 2-Day Air (2DA)
+  2.0M–3.0M and 3-Day Air (3DA) 0.75M–1.25M, with weekly and seasonal shape. A test keeps every
+  generated day inside its range.
+- Multi-commodity LP by service level: overnight air, deferred day air and ground-assisted legs,
+  hub sort-capacity rows with duals, product-specific commitments and penalties.
+- Hub weather scenario (`optimize_network(weather_hub=..., sort_capacity_pct=...)`) and offline
+  planner support for it.
+- Dashboard rewrite: neon US map with zoom and pan, collision-avoided airport labels with leader
+  lines, product-coloured particles (1 particle ≈ 25 thousand pieces), 1DA/2DA/3DA toggles,
+  per-product forecasts with backtest bands, commitment bars, scenario stack, figures in millions.
+- Eval suite grows to 26 cases (hub weather, ground legs, service commitments).
+
+### Changed
+- The network is a plausible national hub-and-gateway air network on real US cargo airports: two
+  comparable super-hubs, seven regional hubs, 30 gateways. Capacities, costs and volumes are
+  synthetic and sized for millions of pieces per day.
+- Forecasting moves to per-product national Holt-Winters with top-down lane shares.
+- Scenarios: Base, Peak season +25%, Peak +25% + 300k flex lift, Hub weather: MEM −40%.
+- Accent colour switches to electric lime (#e6ff3d).
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

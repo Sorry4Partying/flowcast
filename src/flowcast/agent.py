@@ -21,13 +21,15 @@ from .tools import PlanningSession, Tool, build_tools, call_tool, openai_tool_sp
 XAI_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_MODEL = "grok-4.7"
 
-SYSTEM_PROMPT = """You are FlowCast, a logistics network-planning copilot.
-You have tools to summarise the network, forecast lane volume, solve the capacity-
-constrained flow plan, run what-if capacity changes and search the planning playbook.
-Always ground numbers in tool results; never invent figures. Work like a planner:
-forecast first, plan against the peak day, read bottlenecks by marginal value, check
-the playbook, then recommend concrete actions with their cost and service impact.
-All data in this environment is synthetic. Be concise and use short bullet points."""
+SYSTEM_PROMPT = """You are FlowCast, an air-network planning copilot for a national hub-and-gateway
+parcel network with three service levels: 1DA (next-day air), 2DA (2-day air) and 3DA (3-day air).
+You have tools to summarise the network, forecast daily pieces per service level, solve the
+capacity-constrained flow plan (which respects each level's time commitment), run what-if
+capacity and hub-weather changes and search the planning playbook. Always ground numbers in
+tool results; never invent figures. Work like a planner: forecast first, plan against the peak
+day, read bottlenecks and hub sorts by marginal value per piece, check the playbook, then
+recommend concrete actions with their cost and service impact per service level.
+All volumes in this environment are synthetic. Be concise and use short bullet points."""
 
 
 @dataclass
@@ -75,8 +77,21 @@ class XAIBackend:
         return Reply(msg.content, calls)
 
 
-_ARC = re.compile(r"\b([A-Z]\d+)\s*->\s*([A-Z]\d+)\b")
+_ARC = re.compile(r"\b([A-Z]{3})\s*->\s*([A-Z]{3})(?::(air|day|ground))?\b", re.IGNORECASE)
 _NUM = r"(\d+(?:\.\d+)?)"
+_QTY = r"(\d[\d,]*(?:\.\d+)?)\s*(k|m|thousand|million)?\b"
+_HUB = re.compile(r"\b(SDF|MEM|ONT|OAK|DFW|RFD|IND|PHL|MIA)\b")
+
+
+def _qty(num: str, unit: str | None) -> float:
+    v = float(num.replace(",", ""))
+    scale = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get((unit or "").lower(), 1.0)
+    return v * scale
+
+
+def short(v: float) -> str:
+    """Pieces as a short string: 1.42M, 312k."""
+    return f"{v / 1e6:.2f}M" if abs(v) >= 1e6 else f"{v / 1e3:.0f}k" if abs(v) >= 1e4 else f"{v:,.0f}"
 
 
 @dataclass(frozen=True)
@@ -90,6 +105,7 @@ class Intent:
     multiplier: float | None = None
     what_if: tuple[str, float] | None = None
     playbook: str | None = None
+    weather: tuple[str, float] | None = None  # (hub, sort capacity %)
 
 
 def parse_intent(question: str) -> Intent:
@@ -102,14 +118,25 @@ def parse_intent(question: str) -> Intent:
     arc = _ARC.search(question)
     what_if = None
     if arc:
-        m = re.search(_NUM, question[arc.end() :]) or re.search(_NUM, question[: arc.start()])
+        m = re.search(_QTY, question[arc.end() :], re.I) or re.search(_QTY, question[: arc.start()], re.I)
         if m:
             negative = re.search(r"\b(lose|loses|losing|cut|remove|reduce|drop|minus)\b|-\s*\d", q)
-            delta = float(m.group(1)) * (-1 if negative else 1)
-            what_if = (f"{arc.group(1)}->{arc.group(2)}", delta)
+            delta = _qty(m.group(1), m.group(2)) * (-1 if negative else 1)
+            mode = (arc.group(3) or "air").lower()
+            label = f"{arc.group(1).upper()}->{arc.group(2).upper()}" + ("" if mode == "air" else f":{mode}")
+            what_if = (label, delta)
+
+    weather = None
+    hub = _HUB.search(question)
+    if hub and re.search(r"weather|storm|fog|ice|snow|outage|shut|sort (?:is )?(?:down|cut|reduced)", q):
+        pct = re.search(r"(?:lose|loses|losing|down|cut|minus|reduced by)\s*" + _NUM + r"\s*%", q) or re.search(
+            _NUM + r"\s*%\s*(?:of\s*)?(?:its\s*)?(?:sort|capacity)?\s*(?:lost|down|cut)", q
+        )
+        at = re.search(r"(?:at|to)\s*" + _NUM + r"\s*%", q)
+        weather = (hub.group(1), float(at.group(1)) if at else 100.0 - float(pct.group(1)) if pct else 60.0)
 
     multiplier = None
-    if re.search(r"surge|stress|hot|spike|heavier|higher demand|demand (?:up|increase)", q) or re.search(
+    if re.search(r"surge|stress|hot|spike|heavier|higher demand|demand (?:up|increase)|peak season", q) or re.search(
         r"\d(?:\.\d+)?\s*x\b|\bx\s*\d", q
     ):
         pct = re.search(_NUM + r"\s*%", q)
@@ -122,19 +149,25 @@ def parse_intent(question: str) -> Intent:
             multiplier = 1.25
 
     flex = None
-    if re.search(r"flex|rebalanc|extra capacity|spare capacity", q):
-        m = re.search(_NUM + r"\s*(?:units?|unit-days?)?\s*(?:of\s*)?(?:flex|extra|spare)", q)
-        flex = float(m.group(1)) if m else 300.0
+    if re.search(r"flex|rebalanc|extra (?:capacity|lift)|spare capacity|charter", q):
+        m = re.search(_QTY + r"\s*(?:pieces?|pcs)?\s*(?:of\s*)?(?:flex|extra|spare|charter)", q)
+        flex = _qty(m.group(1), m.group(2)) if m else 300_000.0
 
     playbook = question if re.search(r"playbook|guidance|best practice|how should|policy|rule of thumb", q) else None
     if playbook and multiplier is not None and not re.search(_NUM + r"\s*(?:%|x\b)", q):
         multiplier = None  # "what does the playbook say about surges" is a lookup, not a stress test
-    summary = bool(re.search(r"how (?:big|large)|how many (?:hubs|nodes|lanes|arcs)|network (?:size|summary)", q))
+    if weather and multiplier is not None and not re.search(r"demand|volume|surge|peak season", q):
+        multiplier = None  # "MEM loses 40% of its sort" is a capacity cut, not a demand stress
+    summary = bool(
+        re.search(r"how (?:big|large)|how many (?:hubs|nodes|lanes|arcs|gateways)|network (?:size|summary)", q)
+    )
     forecast = bool(re.search(r"forecast|volume|peak day|next week|baseline|wape|accura", q))
     plan = bool(re.search(r"plan|optimi|bottleneck|capacity|route|serve|marginal|recommend|cost", q))
-    if not any([summary, forecast, plan, flex, multiplier, what_if, playbook]):
+    if weather:
+        plan = True
+    if not any([summary, forecast, plan, flex, multiplier, what_if, playbook, weather]):
         summary = forecast = plan = True  # open question: run the full planning workflow
-    return Intent(summary, forecast, plan, flex, multiplier, what_if, playbook)
+    return Intent(summary, forecast, plan, flex, multiplier, what_if, playbook, weather)
 
 
 class MockPlanner:
@@ -191,6 +224,9 @@ class MockPlanner:
                 calls.append(self._call("optimize_network", day="peak", flex_capacity=intent.flex))
             if intent.multiplier:
                 calls.append(self._call("optimize_network", day="peak", demand_multiplier=intent.multiplier))
+            if intent.weather:
+                hub, pct = intent.weather
+                calls.append(self._call("optimize_network", day="peak", weather_hub=hub, sort_capacity_pct=pct))
             if intent.plan and not intent.playbook and "search_playbook" not in done:
                 calls.append(self._call("search_playbook", query="rebalance capacity bottleneck marginal value"))
             if calls:
@@ -203,52 +239,68 @@ class MockPlanner:
         if "network_summary" in r:
             n = r["network_summary"][0]
             lines.append(
-                f"Network: {n['origins']} origins, {n['hubs']} hubs, {n['destinations']} destinations, "
-                f"{n['arcs']} arcs, {n['lanes']} lanes (synthetic data)."
+                f"Network: {n['super_hubs']} super-hubs and {n['regional_hubs']} regional hubs ({n['hubs']} hubs), "
+                f"{n['gateways']} gateways, {n['arcs']} arcs, {n['lanes']} lanes x 3 service levels "
+                "(synthetic volumes on real airport locations)."
             )
         if "forecast_volume" in r:
             fc = r["forecast_volume"][0]
-            lines.append(
-                f"Forecast: peak day is {fc['peak_day']['date']} at {max(fc['daily_totals'].values()):,.0f} units."
-            )
+            peak = fc["peak_day"]
+            day_total = list(fc["daily_totals"].values())[peak["index"]]
+            per = ", ".join(f"{c} {short(v['daily'][peak['index']])}" for c, v in fc["by_product"].items())
+            lines.append(f"Forecast: peak day is {peak['date']} at {short(day_total)} pieces ({per}).")
             w = fc.get("backtest_wape") or {}
             if w:
                 lines.append(
                     f"Forecast quality: backtest WAPE {w['holt_winters']:.1%} (Holt-Winters) vs "
-                    f"{w['seasonal_naive']:.1%} (seasonal naive)."
+                    f"{w['seasonal_naive']:.1%} (seasonal naive), volume-weighted across products."
                 )
         plans = r.get("optimize_network", [])
-        base = next((p for p in plans if p["flex_capacity_pool"] == 0 and p["demand_multiplier"] == 1), None)
+        base = next(
+            (
+                p
+                for p in plans
+                if p["flex_capacity_pool"] == 0 and p["demand_multiplier"] == 1 and not p.get("weather_hub")
+            ),
+            None,
+        )
         if base:
+            sl = ", ".join(f"{b['product']} {b['service_level']:.2%}" for b in base["by_product"])
             lines.append(
-                f"Peak plan: cost {base['total_cost']:,.0f}, service level {base['service_level']:.1%}, "
+                f"Peak plan: cost {base['total_cost']:,.0f}, service level {base['service_level']:.2%} ({sl}), "
                 f"{len(base['bottlenecks'])} binding arcs."
             )
             for b in base["bottlenecks"][:3]:
                 lines.append(
                     f"  - {b['arc']}: {b['utilization']:.0%} utilised, marginal value "
-                    f"{b['marginal_value_per_unit']:.2f}/unit"
+                    f"{b['marginal_value_per_piece']:.2f}/piece"
                 )
         for p in plans:
             if p["flex_capacity_pool"] > 0 and base:
                 lines.append(
-                    f"Rebalancing {p['flex_capacity_pool']:.0f} flex units: optimizer uses "
-                    f"{p['flex_capacity_used']:.0f}, net saving {base['total_cost'] - p['total_cost']:,.0f} "
+                    f"Adding a {short(p['flex_capacity_pool'])}-piece flex lift pool: optimizer uses "
+                    f"{short(p['flex_capacity_used'])}, net saving {base['total_cost'] - p['total_cost']:,.0f} "
                     "per day after flex cost."
                 )
             if p["demand_multiplier"] != 1:
                 lines.append(
                     f"Stress test at {p['demand_multiplier']:.2f}x demand: cost {p['total_cost']:,.0f}, "
-                    f"service level {p['service_level']:.1%}, unserved {p['unserved']:,.1f} units."
+                    f"service level {p['service_level']:.2%}, unserved {short(p['unserved'])} pieces."
+                )
+            if p.get("weather_hub"):
+                lines.append(
+                    f"Weather at {p['weather_hub']} (sort at {p['sort_capacity_pct']:.0f}%): cost "
+                    f"{p['total_cost']:,.0f}, service level {p['service_level']:.2%}, unserved "
+                    f"{short(p['unserved'])} pieces."
                 )
         for w in r.get("what_if_capacity", []):
             if "error" in w:
                 lines.append(f"What-if failed: {w['error']}")
                 continue
             lines.append(
-                f"What-if: {w['arc']} capacity {w['capacity_before']:.0f} -> {w['capacity_after']:.0f} "
-                f"changes daily cost by {w['cost_delta']:+,.0f} (unserved {w['unserved_before']:.1f} -> "
-                f"{w['unserved_after']:.1f})."
+                f"What-if: {w['arc']} capacity {short(w['capacity_before'])} -> {short(w['capacity_after'])} "
+                f"changes daily cost by {w['cost_delta']:+,.0f} (unserved {short(w['unserved_before'])} -> "
+                f"{short(w['unserved_after'])})."
             )
         for pb in r.get("search_playbook", []):
             if pb.get("results"):
@@ -256,8 +308,8 @@ class MockPlanner:
                 lines.append(f"Playbook ({top['doc']} / {top['section']}): {top['text']}")
         if base and base["bottlenecks"]:
             lines.append(
-                "Recommendation: put flexible capacity on the highest-marginal-value arcs first; reroute "
-                "instead of adding capacity where marginal value is below the flex cost."
+                "Recommendation: put flexible lift on the highest-marginal-value arcs first; reroute "
+                "instead of adding lift where marginal value is below the flex cost."
             )
         return "\n".join(lines) if lines else "No tool results to report."
 

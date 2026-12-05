@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FlowCast · live network plan</title>
-<meta name="description" content="Animated dashboard for FlowCast: Grok-orchestrated forecasting and OR-Tools flow optimization on a synthetic logistics network.">
+<meta name="description" content="Animated dashboard for FlowCast: Grok-orchestrated forecasting and OR-Tools flow optimization on a synthetic national air network over real US cargo airports.">
 <meta name="theme-color" content="#05060a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2210%22 fill=%22none%22 stroke=%22%23ff2bd6%22 stroke-width=%224%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%223%22 fill=%22%2300ff9c%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/app.css">
@@ -20,7 +20,7 @@
     <div class="meta">
       <span class="chip" id="chipSolver">solver</span>
       <span class="chip chip-green" id="chipEvals">evals</span>
-      <span class="chip chip-gold">synthetic data</span>
+      <span class="chip chip-lime">synthetic data</span>
       <a class="chip link" href="https://github.com/Sorry4Partying/flowcast">GitHub</a>
       <a class="chip link" href="https://sorry4partying.github.io/skyforge/">SkyForge ↗</a>
     </div>
@@ -28,6 +28,7 @@
 
   <nav class="controls" aria-label="Scenario">
     <div class="seg" id="scenarioButtons"></div>
+    <div class="prods" id="prodToggles" aria-label="Service levels"></div>
     <button class="btn" id="playWeek" type="button">▶ Play forecast week</button>
     <button class="btn ghost" id="tour" type="button">Auto tour</button>
     <span class="status" id="status"></span>
@@ -35,31 +36,39 @@
 
   <section class="kpis" id="kpis"></section>
 
-  <main class="grid">
-    <section class="panel map">
-      <div class="panel-h"><span>Optimized flows</span><span class="sub" id="mapSub"></span></div>
-      <div class="canvas-wrap"><canvas id="net"></canvas><div class="tip" id="tip"></div></div>
-      <div class="legend">
-        <span>Arc utilization</span><span>0%</span><div class="ramp"></div><span>100%</span>
-        <span class="legend-sep"></span>
-        <span class="lg sq"></span>Origin <span class="lg ci"></span>Hub <span class="lg tr"></span>Destination
-        <span class="legend-sep"></span><span class="pk"></span>≈ <b id="unitsPerParticle"></b> units / particle
-      </div>
-    </section>
-    <div class="col">
-      <section class="panel">
-        <div class="panel-h"><span>Network volume forecast</span><span class="sub" id="fcSub"></span></div>
-        <svg id="fc" viewBox="0 0 640 270" preserveAspectRatio="none"></svg>
-        <div class="note" id="fcNote"></div>
-      </section>
-      <section class="panel">
-        <div class="panel-h"><span>Where capacity is worth most</span><span class="sub">LP duals · cost saved per extra unit · bars scaled per view</span></div>
-        <div id="bars" class="bars"></div>
-      </section>
+  <section class="panel map">
+    <div class="panel-h"><span>Optimized overnight network · continental US</span><span class="sub" id="mapSub"></span></div>
+    <div class="canvas-wrap us"><canvas id="net" aria-label="Animated map of optimized flows between US cargo airports"></canvas><div class="tip" id="tip"></div>
+      <div class="map-tools"><button class="mini" id="zoomSoCal" type="button">SoCal</button><button class="mini" id="zoomEast" type="button">East Coast</button><button class="mini" id="zoomReset" type="button">US</button></div>
     </div>
+    <div class="legend">
+      <span id="prodLegend"></span>
+      <span class="legend-sep"></span><span class="pk"></span>1 particle ≈ <b id="unitsPerParticle"></b> pieces
+      <span class="legend-sep"></span><span class="ln air"></span>overnight air <span class="ln day"></span>deferred day air <span class="ln gnd"></span>ground-assisted
+      <span class="legend-sep"></span><span class="lg ci"></span>hub (ring = sort utilization) <span class="ln hot"></span>binding leg (dual &gt; 0.5/piece) <span class="ln flex"></span>flex lift
+      <span class="legend-sep"></span><span class="hint">scroll to zoom · drag to pan · double-click to reset</span>
+    </div>
+  </section>
+
+  <main class="grid3">
+    <section class="panel">
+      <div class="panel-h"><span>Forecast by service level</span><span class="sub" id="fcSub"></span></div>
+      <svg id="fc" viewBox="0 0 640 290" preserveAspectRatio="none"></svg>
+      <div class="note" id="fcNote"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-h"><span>Commitments met by service level</span><span class="sub" id="prodSub"></span></div>
+      <div id="prodBars" class="pbars"></div>
+      <div class="panel-h small"><span>Scenario comparison</span><span class="sub">pieces delivered on commitment, stacked</span></div>
+      <div id="scnStack" class="sstack"></div>
+    </section>
   </main>
 
-  <section class="grid2">
+  <section class="grid3 b">
+    <section class="panel">
+      <div class="panel-h"><span>Where capacity is worth most</span><span class="sub">LP duals · cost saved per extra piece</span></div>
+      <div id="bars" class="bars"></div>
+    </section>
     <section class="panel">
       <div class="panel-h"><span>Forecast week</span><span class="sub">base plan re-solved for each day · click a day</span></div>
       <div id="week" class="week"></div>
@@ -73,10 +82,11 @@
 
   <footer class="foot">
     Every number on this page is read from <code>data/flowcast.json</code>, which <code>flowcast export-web</code> writes from real
-    forecaster and optimizer runs on a seeded <b>synthetic</b> network. Regenerate it with <code>make web</code>.
+    forecaster and optimizer runs. Airport locations and FAA CY2023 cargo ranks are public data; hub roles, capacities, costs and all volumes are <b>synthetic</b>. Regenerate it with <code>make web</code>.
     <a href="https://github.com/Sorry4Partying/flowcast/blob/main/docs/DESIGN.md">Design doc</a>
   </footer>
 </div>
+<script src="assets/usmap.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

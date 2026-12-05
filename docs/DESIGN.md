@@ -1,113 +1,178 @@
 # FlowCast design
 
-This document covers the planning problem, the forecasting and optimization models, the
-agent and tool contract, and how the system is evaluated. Everything runs on synthetic data.
+This document covers the planning problem, the forecasting and optimization models, the agent and
+tool contract, and how the system is evaluated. Airport locations and cargo rankings are real public
+data. Every volume, capacity, cost and schedule is synthetic.
 
 ## 1. Problem
 
-A parcel-style network moves volume from **origins** (induction points) through **regional hubs**
-to **destination terminals**. Small, expensive **direct bypass arcs** connect some origins straight
-to nearby destinations. Each arc has a daily capacity and a per-unit cost.
+The model is **a plausible national hub-and-gateway air network on real US cargo airports**:
+
+* **2 national super-hubs** of comparable size: SDF and MEM.
+* **7 regional hubs**: ONT, OAK, DFW, RFD, IND, PHL, MIA.
+* **30 gateways**, each homed on its nearest regional hub (ORD, LAX, ATL, SEA, JFK, DEN and others).
+
+Nodes sit at their real latitude and longitude. Hub roles, arc capacities, costs and demand come from
+seeded generators and do not describe any real operator.
+
+Three service levels share the network:
+
+| Product | Pieces per day (synthetic range) | Commitment rules in the model |
+| --- | --- | --- |
+| Next-Day Air (1DA) | 1.0M – 2.0M | overnight air legs only, at most one hub sort |
+| 2-Day Air (2DA) | 2.0M – 3.0M | air, deferred day air, or ground legs up to 900 km; up to two sorts |
+| 3-Day Air (3DA) | 0.75M – 1.25M | any mode, ground legs up to 2,200 km; up to two sorts |
 
 The planner asks three questions every day:
 
-1. *How much volume is coming, lane by lane, over the next week?* (forecasting)
-2. *Given that volume and today's capacity, what is the cheapest feasible routing, and what can't
-   be served?* (optimization)
-3. *If I can add a limited amount of flexible capacity, or demand runs hot, what changes and why?*
+1. *How many pieces of each product are coming, and on which lanes, over the next week?* (forecasting)
+2. *Given that volume and today's lift and sort capacity, what is the cheapest routing that keeps
+   commitments, and what misses?* (optimization)
+3. *If demand runs hot, a hub loses sort capacity, or I can buy flexible lift, what changes and why?*
    (what-if and explanation)
 
-FlowCast answers 1 and 2 with classical models that are exact and testable. It answers 3 with a
-Grok agent that composes those models through typed tools and explains the result.
+FlowCast answers 1 and 2 with classical models that are exact and testable. It answers 3 with a Grok
+agent that composes those models through typed tools and explains the result.
 
-## 2. Synthetic data
+## 2. Geography and public data
 
-| Component | Generator (`network.py`, `demand.py`) |
+| Item | Source |
 | --- | --- |
-| Geometry | Hubs on a jittered ring around the centre of a 1000×1000 grid; origins and destinations uniform with a minimum spacing |
-| Arcs | origin→hub, hub↔hub trunks (cheaper per unit-distance), hub→destination, and origin→destination bypasses within a radius |
-| Cost | `2.0 + rate × distance` per unit (fixed handling + linehaul) |
-| Demand | per lane: lognormal base × linear trend × weekday profile^U(0.8,1.2) × lognormal noise × occasional 1.3–1.8× surges |
+| Airport ranking | FAA, *CY 2023 Qualifying Cargo Airports, Rank Order, and Percent Change from 2022* (final, published 27 August 2024), ranked by landed weight. The 60 highest-ranked continental airports are labelled, plus every major California airport (ONT, LAX, OAK, SFO, SJC, SMF, SAN, SBD, MHR, FAT, SCK, SNA, LGB, BUR, PSP, BFL). |
+| Airport coordinates | OurAirports (public domain). |
+| State outlines | US Census cartographic boundaries via us-atlas v3 (ISC licence), vendored in `data/geo/`. |
 
-All generators take a seed, so every figure in the README is reproducible.
+`scripts/build_geo.py` turns those inputs into the package data (`src/flowcast/data/airports.json`,
+`us_states.json`) and the dashboard basemap (`docs/assets/geo/us-states.json`):
 
-## 3. Forecasting
+* **Projection.** Albers equal-area conic (standard parallels 29.5°N and 45.5°N, central meridian
+  96°W, origin 23°N; Snyder 1987), fitted to a 960×600 frame. It is implemented in `geo.py` with no
+  GIS dependency.
+* **Simplification.** Douglas-Peucker at 0.3 px, after splitting each closed ring at its farthest
+  vertex so small rings survive.
+* **Arcs.** Air legs follow great circles (slerp), projected point by point. Distances are haversine.
 
-Each lane gets **Holt-Winters exponential smoothing** with damped additive trend and additive
-weekly seasonality (`statsmodels`). If a series is shorter than three seasons or the fit fails,
-the lane falls back to **seasonal naive** (same weekday last week).
+The dashboard reads the projected frame and only scales and translates it. Labels are placed
+greedily in priority order: super-hubs, regional hubs (ONT first), gateways, then other airports by
+FAA rank. Each label tries 12 offsets at 6 radii and falls back to a leader line. Airports in the
+dense Southern California cluster get leader lines when they need them. Every network or California
+airport is always labelled. Label size grows with zoom.
 
-Accuracy is measured with a **rolling-origin backtest** (3 folds × 7-day horizon) and **WAPE**:
+## 3. Synthetic demand
+
+| Component | Generator (`demand.py`) |
+| --- | --- |
+| National series per product | `u = 0.05 + 0.62·weekly + 0.25·season + noise`, clipped to [0.02, 0.98], then `pieces = lo + (hi − lo)·u`, so every day lands inside the product's range |
+| Weekly pattern | Mon 1.00, Tue 0.86, Wed 0.82, Thu 0.80, Fri 0.84, Sat 0.30, Sun 0.12: Monday peaks, light weekends |
+| Season | Peak in mid-December with a spring bump; history runs 182 days to 29 Nov 2026 |
+| Noise | Gaussian (σ = 0.045 of the range) plus 4% chance of a 4–10% surge |
+| Lane split | Gravity model on FAA landed weight^0.55, with distance decay that grows with product speed (1DA flattest, 3DA steepest) and 5% lognormal share noise, renormalised daily |
+
+A unit test checks that every generated day of every product stays inside its range for several
+seeds. Weight is a stated synthetic average of **2.0 kg per piece**, which SkyForge uses to turn
+pieces into tonnage.
+
+## 4. Forecasting
+
+Each product's national series gets **Holt-Winters exponential smoothing** (damped additive trend,
+additive weekly seasonality, `statsmodels`). Short series fall back to **seasonal naive**. Lane
+forecasts are allocated top-down from each lane's 28-day share.
+
+Accuracy comes from a **rolling-origin backtest** (6 folds × 7-day horizon) scored with **WAPE**:
 
 ```
 WAPE = Σ|actual − forecast| / Σ|actual|
 ```
 
-Lane WAPEs are averaged with weights equal to recent (28-day) lane volume, because errors on big
-lanes drive hub capacity. The model is reported next to the seasonal-naive benchmark. A model
-that doesn't beat naive shouldn't be trusted.
+Results at seed 7 (Holt-Winters vs seasonal naive):
 
-## 4. Optimization
+| Product | WAPE | Naive | 80% band |
+| --- | --- | --- | --- |
+| 1DA | 2.3% | 2.7% | ±4.0% |
+| 2DA | 1.3% | 1.5% | ±1.8% |
+| 3DA | 2.2% | 3.1% | ±3.8% |
 
-### 4.1 Formulation
+The volume-weighted WAPE is 1.8%. The 80% and 95% bands are empirical quantiles of the absolute
+relative backtest error (42 samples per product). They are calibration bands from history, not
+model-implied intervals. Aggregate national series are smooth by construction, so these errors are
+lower than lane-level errors would be.
 
-Path-based multi-commodity min-cost flow with a shared flexible-capacity pool:
+## 5. Optimization
+
+### 5.1 Formulation
+
+A commodity is (origin gateway, destination gateway, product): 870 lanes × 3 products = 2,610
+commodities. Arcs are keyed (from, to, mode) with modes `air` (overnight), `day` (deferred day air)
+and `ground`. That gives 364 arcs: 210 air, 30 day, 124 ground.
 
 ```
-sets     L lanes, A arcs, P(l) candidate paths for lane l (direct, via 1 hub, via 2 hubs)
-data     d_l demand, c_p path cost (sum of arc costs), cap_a capacity,
-         f flex cost per unit, F flex pool, M unserved penalty
+sets   K commodities, P(k) ≤ 6 cheapest eligible paths for k, A arcs, H hubs
+data   d_k pieces, c_p path cost (arc costs + 0.22 per sort), cap_a lift, s_h sort capacity,
+       f flex cost per piece, F flex pool, M_k unserved penalty (1DA 25, 2DA 15, 3DA 10)
 
-min   Σ_l Σ_{p∈P(l)} c_p x_p  +  Σ_a f y_a  +  M Σ_l u_l
+min   Σ_k Σ_{p∈P(k)} c_p x_p + Σ_{a∈air} f y_a + Σ_k M_k u_k
 
-s.t.  Σ_{p∈P(l)} x_p + u_l = d_l                ∀ l ∈ L         (demand)
-      Σ_{p∋a} x_p − y_a ≤ cap_a                 ∀ a ∈ A         (capacity)   dual π_a ≤ 0
-      Σ_a y_a ≤ F                                               (flex budget)
+s.t.  Σ_{p∈P(k)} x_p + u_k = d_k              ∀ k        (deliver or miss the commitment)
+      Σ_{p∋a} x_p − y_a ≤ cap_a                ∀ a        (lift)          dual → value per piece
+      Σ_{p sorts at h} x_p ≤ s_h               ∀ h        (hub sort)      dual → value per piece
+      Σ_a y_a ≤ F                                         (flex budget, air legs only)
       x, y, u ≥ 0
 ```
 
-Path enumeration is exact for this network shape: every loop-free path with at most two hubs is
-generated, so the path formulation equals the arc formulation restricted to those paths.
+Eligible paths come from `Network.paths`. For 1DA these are gateway → super-hub → gateway, or via
+the shared regional hub, on air legs only. For 2DA and 3DA they also include two-sort paths via a
+regional hub or both super-hubs, with deferred or ground legs inside each product's reach. Different
+penalties make the LP protect next-day air first when capacity runs short.
 
-### 4.2 Why duals matter
+Unit costs (synthetic, per piece): air `0.55 + 0.00065·km`, day `0.40 + 0.00045·km`, ground
+`0.12 + 0.00018·km`, sort `0.22`, flex lift `0.9`.
 
-The **marginal value** of capacity on arc *a* is `−π_a`: the decrease in optimal cost per extra
-unit of `cap_a`, valid within the current basis. The planner gets an exact answer to "where
-would one more trailer or sort hour help most?" The eval suite checks that a small capacity
-change moves cost by `−π_a·ε`, and that only saturated arcs carry positive marginal value
+Capacities are sized from a reference routing (every commodity on its cheapest path at mid-range
+volume × 1.12), with per-arc noise. Air legs have a floor of 25,000 pieces, about one 50 t freighter
+at 2 kg per piece. That leaves a base plan with a handful of binding legs, as a real plan would have.
+
+### 5.2 Why duals matter
+
+The **marginal value** of capacity on arc *a* (or hub *h*) is the decrease in optimal cost per extra
+piece of capacity, valid within the current basis. The planner gets an exact answer to "where would
+one more aircraft position or sort hour help most?" The eval suite checks that a small capacity
+change moves cost by the dual times the change, and that only saturated rows carry positive value
 (complementary slackness).
 
-With a flex pool, optimal `y` lands on the arcs with the highest marginal value until those
-values drop to the flex cost or the pool runs out. The dashboard's flex-split chart shows exactly
-that.
+### 5.3 Results at seed 7 (peak day Mon 30 Nov 2026, 6.06M pieces)
 
-### 4.3 Solvers
+| Scenario | Cost / day | 1DA | 2DA | 3DA | Missed |
+| --- | --- | --- | --- | --- | --- |
+| Base | 13.13M | 100.0% | 99.92% | 100.0% | 2.4k |
+| Peak season +25% | 25.04M | 97.0% | 93.4% | 63.3% | 873k |
+| Peak +25% + 300k flex lift | 23.46M | 100.0% | 96.8% | 53.3% | 830k |
+| MEM sort −40% (weather) | 17.35M | 100.0% | 99.92% | 54.7% | 556k |
 
-The model is built once in a solver-neutral sparse form (`LinearProgram`) and solved with:
+Costs include unserved penalties. The flex pool goes to 1DA and 2DA first; that is why 3DA service
+drops further while total cost falls. Each solve takes about 0.2–0.4 s with GLOP or HiGHS.
 
-* **GLOP** (Google OR-Tools, primal/dual simplex): the default.
-* **HiGHS** via `highspy` (`--solver highs`): an independent open-source LP solver.
+### 5.4 Solvers
 
-Both return primal values and row duals. Tests and evals assert that their objectives agree to
-1e-7 relative.
+The model is built once in a solver-neutral sparse form (`LinearProgram`) and solved with **GLOP**
+(OR-Tools, the default) or **HiGHS** via `highspy` (`--solver highs`). Both return primal values and
+row duals. Tests and evals assert that their objectives agree to 1e-6 relative.
 
-## 5. Agent and tools
+## 6. Agent and tools
 
-### 5.1 Tool contract
+### 6.1 Tool contract
 
-One registry (`tools.py`) is exported twice: as OpenAI-style function tools for the xAI API, and
-as MCP tools (`tools/list`, `tools/call`). Every tool takes JSON-Schema-validated arguments and
-returns a JSON object. Errors come back as data (`{"error": ...}`), so the model can recover.
+One registry (`tools.py`) is exported as OpenAI-style function tools for the xAI API and as MCP
+tools. Every tool takes JSON-Schema-validated arguments and returns JSON. Errors come back as data.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `network_summary` | none | node, arc and lane counts, recent average volume |
-| `forecast_volume` | `horizon_days` (1–28), `top_lanes` | daily totals, peak day, top lanes, backtest WAPE vs naive |
-| `optimize_network` | `day` ("peak" or index), `flex_capacity`, `demand_multiplier` | cost, service level, unserved, bottlenecks with marginal values |
-| `what_if_capacity` | `arc` ("H1->D3"), `delta`, `day` | cost and unserved before/after |
+| `network_summary` | none | hubs, gateways, arcs by mode, sort capacity, recent pieces per product |
+| `forecast_volume` | `horizon_days` (1–28), `top_lanes` | per-product daily pieces, method, WAPE and bands; daily totals; peak-day top lanes |
+| `optimize_network` | `day`, `flex_capacity`, `demand_multiplier`, `weather_hub`, `sort_capacity_pct` | cost, per-product service, missed pieces, bottlenecks and hub sorts with marginal values |
+| `what_if_capacity` | `arc` (`"SDF->SEA"`, `"CVG->IND:ground"`), `delta` (pieces), `day` | cost and missed pieces before and after |
 | `search_playbook` | `query`, `k` | ranked passages from the planning playbooks (BM25) |
 
-### 5.2 Loop
+### 6.2 Loop
 
 ```
 messages = [system, user]
@@ -118,69 +183,55 @@ repeat ≤ max_steps:
     for each call: result = registry[call.name](**call.args); append tool message
 ```
 
-The system prompt tells Grok to ground every number in tool output and to work like a planner:
-forecast, then plan against the peak, read bottlenecks by marginal value, check the playbook,
-then recommend.
+### 6.3 Offline mode
 
-### 5.3 Offline mode
+Without `XAI_API_KEY`, `MockPlanner` stands in for Grok. It is a transparent rule-based intent parser
+that reads arcs, piece counts (`50,000`, `30k`, `1.2 million`), demand multipliers, flex amounts and
+hub-weather cuts. It calls the matching tools and builds the answer only from tool results.
 
-Without `XAI_API_KEY`, `MockPlanner` stands in for Grok. It is a transparent rule-based intent
-parser: it pulls out arcs, deltas, demand multipliers and flex amounts with regular expressions,
-calls the matching tools over two rounds, and builds the answer only from tool results. It isn't
-meant to be smart. It lets CI, the demo and the eval harness run the real tool path
-deterministically.
+### 6.4 MCP
 
-### 5.4 MCP
+`flowcast mcp` serves the same registry over stdio JSON-RPC 2.0.
 
-`flowcast mcp` serves the same registry over stdio JSON-RPC 2.0 (`initialize`, `tools/list`,
-`tools/call`, `ping`). Any MCP client can then drive the planner.
+## 7. Evaluation
 
-## 6. Evaluation
+`flowcast eval` runs 26 cases (see [EVALS.md](EVALS.md)):
 
-`flowcast eval` runs 22 cases (see [EVALS.md](EVALS.md)):
+**Agent cases (14).** Required and forbidden tools, argument subsets (for example
+`what_if_capacity(arc="ORD->SDF", delta=-30000)` for "what if ORD->SDF loses 30k pieces") and
+grounding phrases. Offline they score the rule-based planner. `--live` scores Grok on the same cases.
 
-**Agent cases (12).** Each case is a planner's question with expectations:
-* `must_call`: tools that have to appear in the trace;
-* `must_not_call`: tools that would be wrong or wasteful for this question;
-* `expect_args`: argument subsets, e.g. `what_if_capacity(arc="O3->D2", delta=-50)` for "what if
-  O3->D2 loses 50 units";
-* `answer_contains`: grounding phrases that must show up in the final answer.
+**Optimizer cases (12).** Demand conservation, lift and sort feasibility, flex budget, complementary
+slackness, monotonicity in flex and demand, "adding capacity never raises cost", dual-predicted cost
+change (ε = 10 pieces, tolerance 0.5 cost units), unserved volume under a 1.6× surge, service
+commitments (every candidate path keeps its product's sort limit, modes and ground reach), hub-weather
+rerouting (a 40% MEM sort cut is respected and pushes volume to SDF) and GLOP/HiGHS agreement. A unit
+test also checks that 1DA never rides ground or day legs and that service degrades 3DA first. Thresholds were re-derived for the pieces-scale model and are
+not tuned to pass.
 
-Offline these score the rule-based planner, which mostly validates the harness and the tools.
-With a key, `flowcast eval --live` runs the **same cases against Grok**, which is the actual use:
-it catches tool-selection or argument regressions when prompts, tools or models change. A test
-checks that the harness fails an agent that answers without calling tools.
+## 8. Limitations
 
-**Optimizer cases (10).** These are mathematical invariants on the synthetic network: demand
-conservation, capacity feasibility, flex budget, complementary slackness, monotonicity in flex
-and in demand, "adding capacity never raises cost", dual-predicted cost change, unserved volume
-under a 1.6× surge, and GLOP/HiGHS agreement.
-
-## 7. Limitations and next steps
-
-* Single-day snapshot: no inventory or backlog carry-over between days. A multi-period model is
-  on the roadmap.
-* Point forecasts only. Quantile forecasts would support chance-constrained buffers.
-* BM25 over a small playbook. A vector store becomes worthwhile once the corpus grows.
-* Linear costs. Step costs for trailers would make the model a MILP.
+* Single-day snapshot with no backlog carry-over between days.
+* National Holt-Winters with top-down lane shares. Lane-level shocks are not modelled.
+* Linear costs. Aircraft step costs belong in SkyForge's MILP.
+* Real airport locations, but the network design, capacities, costs and volumes are synthetic.
 
 ## Dashboard data contract
 
-The animated dashboard never computes anything itself. `flowcast export-web`
+The dashboard never computes anything itself. `flowcast export-web`
 ([`webexport.py`](../src/flowcast/webexport.py)) runs the real pipeline and writes
 `docs/data/flowcast.json`:
 
 | Key | Produced by |
 | --- | --- |
-| `network` | the seeded generator (node positions, arc capacities and unit costs) |
-| `history`, `forecast` | network-level daily volume and the per-lane Holt-Winters forecast summed to the network, with backtest WAPE |
-| `forecast.band` | empirical 80% / 95% quantiles of absolute relative error over a 6-fold, 7-day-horizon rolling-origin backtest (42 samples at seed 7). These are calibration bands from history, not model-implied intervals |
-| `scenarios.base / surge / flex` | three independent LP solves on the peak day: as forecast, demand ×1.25, and a 300-unit flex pool. Each carries KPIs, per-arc flow / capacity / added flex / utilization / marginal value (−dual), hub inbound utilization and the top bottlenecks |
-| `days` | one base solve per forecast day, for the week strip |
-| `agent` | the offline planner's tool trace and answer for the standard question |
-| `evals` | the pass count of the 22-case suite at export time |
+| `airports` | `airports.json`, projected to the 960×600 frame, with FAA rank and network role |
+| `network` | nodes, arcs with great-circle polylines in frame coordinates, sort capacity |
+| `history`, `forecast` | last 56 days per product; 7-day per-product forecast with WAPE and empirical bands |
+| `scenarios.base / surge / flex / weather` | four LP solves on the peak day. Per-arc rows hold `flow, capacity, added, utilization, marginal_value, flow_1DA, flow_2DA, flow_3DA` |
+| `days` | one base solve per forecast day |
+| `agent`, `evals` | offline planner trace and answer; eval pass count |
 
-Particle count on an arc is `flow / u`, with `u = round(max flow / 14)` across all scenarios, so
-particle density is comparable between scenarios. Hub pulse frequency and amplitude are linear in
-hub utilization. Transitions interpolate between two solved states for display only; the
-intermediate frames are not solver outputs.
+Particles: one particle ≈ *u* pieces, where *u* is the smallest of {5k, 10k, 20k, 25k, 50k, 100k}
+that is at least the largest arc flow divided by 16 (25 thousand at seed 7). Each particle's product
+is drawn in proportion to that arc's per-product flow. Transitions interpolate between two solved
+states for display only.

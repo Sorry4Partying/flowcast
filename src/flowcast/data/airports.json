@@ -1,0 +1,587 @@
+[
+ {
+  "code": "MEM",
+  "name": "Memphis, TN",
+  "state": "TN",
+  "lat": 35.0438,
+  "lon": -89.9763,
+  "faa_cargo_rank_2023": 2,
+  "landed_weight_lb_2023": 22952291210
+ },
+ {
+  "code": "SDF",
+  "name": "Louisville, KY",
+  "state": "KY",
+  "lat": 38.1706,
+  "lon": -85.7351,
+  "faa_cargo_rank_2023": 3,
+  "landed_weight_lb_2023": 17056069529
+ },
+ {
+  "code": "MIA",
+  "name": "Miami, FL",
+  "state": "FL",
+  "lat": 25.796,
+  "lon": -80.2898,
+  "faa_cargo_rank_2023": 4,
+  "landed_weight_lb_2023": 11466632402
+ },
+ {
+  "code": "CVG",
+  "name": "Cincinnati / Covington, KY",
+  "state": "KY",
+  "lat": 39.0488,
+  "lon": -84.6678,
+  "faa_cargo_rank_2023": 5,
+  "landed_weight_lb_2023": 10719702928
+ },
+ {
+  "code": "LAX",
+  "name": "Los Angeles, CA",
+  "state": "CA",
+  "lat": 33.9425,
+  "lon": -118.408,
+  "faa_cargo_rank_2023": 6,
+  "landed_weight_lb_2023": 8620594080
+ },
+ {
+  "code": "ORD",
+  "name": "Chicago, IL",
+  "state": "IL",
+  "lat": 41.9786,
+  "lon": -87.9048,
+  "faa_cargo_rank_2023": 7,
+  "landed_weight_lb_2023": 7259899848
+ },
+ {
+  "code": "IND",
+  "name": "Indianapolis, IN",
+  "state": "IN",
+  "lat": 39.7173,
+  "lon": -86.2944,
+  "faa_cargo_rank_2023": 8,
+  "landed_weight_lb_2023": 5151459190
+ },
+ {
+  "code": "JFK",
+  "name": "New York, NY",
+  "state": "NY",
+  "lat": 40.6394,
+  "lon": -73.7793,
+  "faa_cargo_rank_2023": 9,
+  "landed_weight_lb_2023": 4946583226
+ },
+ {
+  "code": "ONT",
+  "name": "Ontario, CA",
+  "state": "CA",
+  "lat": 34.056,
+  "lon": -117.601,
+  "faa_cargo_rank_2023": 10,
+  "landed_weight_lb_2023": 4561798355
+ },
+ {
+  "code": "DFW",
+  "name": "Dallas-Fort Worth, TX",
+  "state": "TX",
+  "lat": 32.8968,
+  "lon": -97.038,
+  "faa_cargo_rank_2023": 11,
+  "landed_weight_lb_2023": 3861263150
+ },
+ {
+  "code": "ATL",
+  "name": "Atlanta, GA",
+  "state": "GA",
+  "lat": 33.6367,
+  "lon": -84.4281,
+  "faa_cargo_rank_2023": 12,
+  "landed_weight_lb_2023": 3355488476
+ },
+ {
+  "code": "OAK",
+  "name": "Oakland, CA",
+  "state": "CA",
+  "lat": 37.7201,
+  "lon": -122.2212,
+  "faa_cargo_rank_2023": 13,
+  "landed_weight_lb_2023": 3323103217
+ },
+ {
+  "code": "RFD",
+  "name": "Chicago/Rockford, IL",
+  "state": "IL",
+  "lat": 42.1954,
+  "lon": -89.0972,
+  "faa_cargo_rank_2023": 15,
+  "landed_weight_lb_2023": 3097663076
+ },
+ {
+  "code": "SEA",
+  "name": "Seattle, WA",
+  "state": "WA",
+  "lat": 47.4479,
+  "lon": -122.3103,
+  "faa_cargo_rank_2023": 16,
+  "landed_weight_lb_2023": 2746134200
+ },
+ {
+  "code": "EWR",
+  "name": "Newark, NJ",
+  "state": "NJ",
+  "lat": 40.6894,
+  "lon": -74.1705,
+  "faa_cargo_rank_2023": 17,
+  "landed_weight_lb_2023": 2715429720
+ },
+ {
+  "code": "PHL",
+  "name": "Philadelphia, PA",
+  "state": "PA",
+  "lat": 39.8719,
+  "lon": -75.2411,
+  "faa_cargo_rank_2023": 18,
+  "landed_weight_lb_2023": 2710953610
+ },
+ {
+  "code": "IAH",
+  "name": "Houston, TX",
+  "state": "TX",
+  "lat": 29.9844,
+  "lon": -95.3414,
+  "faa_cargo_rank_2023": 19,
+  "landed_weight_lb_2023": 2319717572
+ },
+ {
+  "code": "AFW",
+  "name": "Fort Worth, TX",
+  "state": "TX",
+  "lat": 32.9904,
+  "lon": -97.3195,
+  "faa_cargo_rank_2023": 20,
+  "landed_weight_lb_2023": 2045607541
+ },
+ {
+  "code": "PHX",
+  "name": "Phoenix, AZ",
+  "state": "AZ",
+  "lat": 33.4353,
+  "lon": -112.0059,
+  "faa_cargo_rank_2023": 21,
+  "landed_weight_lb_2023": 1998256486
+ },
+ {
+  "code": "PDX",
+  "name": "Portland, OR",
+  "state": "OR",
+  "lat": 45.5887,
+  "lon": -122.598,
+  "faa_cargo_rank_2023": 22,
+  "landed_weight_lb_2023": 1996852405
+ },
+ {
+  "code": "DEN",
+  "name": "Denver, CO",
+  "state": "CO",
+  "lat": 39.86,
+  "lon": -104.6738,
+  "faa_cargo_rank_2023": 24,
+  "landed_weight_lb_2023": 1595144224
+ },
+ {
+  "code": "SBD",
+  "name": "San Bernardino, CA",
+  "state": "CA",
+  "lat": 34.0967,
+  "lon": -117.2366,
+  "faa_cargo_rank_2023": 25,
+  "landed_weight_lb_2023": 1333393540
+ },
+ {
+  "code": "BWI",
+  "name": "Baltimore, MD",
+  "state": "MD",
+  "lat": 39.1754,
+  "lon": -76.6683,
+  "faa_cargo_rank_2023": 26,
+  "landed_weight_lb_2023": 1329127000
+ },
+ {
+  "code": "SFO",
+  "name": "San Francisco, CA",
+  "state": "CA",
+  "lat": 37.6198,
+  "lon": -122.3748,
+  "faa_cargo_rank_2023": 27,
+  "landed_weight_lb_2023": 1130957000
+ },
+ {
+  "code": "BDL",
+  "name": "Hartford, CT",
+  "state": "CT",
+  "lat": 41.9386,
+  "lon": -72.688,
+  "faa_cargo_rank_2023": 28,
+  "landed_weight_lb_2023": 1052126820
+ },
+ {
+  "code": "MCO",
+  "name": "Orlando, FL",
+  "state": "FL",
+  "lat": 28.4294,
+  "lon": -81.309,
+  "faa_cargo_rank_2023": 29,
+  "landed_weight_lb_2023": 1030557430
+ },
+ {
+  "code": "SLC",
+  "name": "Salt Lake City, UT",
+  "state": "UT",
+  "lat": 40.7889,
+  "lon": -111.9799,
+  "faa_cargo_rank_2023": 30,
+  "landed_weight_lb_2023": 1023418894
+ },
+ {
+  "code": "BOS",
+  "name": "Boston, MA",
+  "state": "MA",
+  "lat": 42.362,
+  "lon": -71.0079,
+  "faa_cargo_rank_2023": 31,
+  "landed_weight_lb_2023": 997226500
+ },
+ {
+  "code": "LAL",
+  "name": "Lakeland, FL",
+  "state": "FL",
+  "lat": 27.9893,
+  "lon": -82.0207,
+  "faa_cargo_rank_2023": 32,
+  "landed_weight_lb_2023": 903293000
+ },
+ {
+  "code": "GSO",
+  "name": "Greensboro, NC",
+  "state": "NC",
+  "lat": 36.0994,
+  "lon": -79.9373,
+  "faa_cargo_rank_2023": 33,
+  "landed_weight_lb_2023": 893335705
+ },
+ {
+  "code": "TPA",
+  "name": "Tampa, FL",
+  "state": "FL",
+  "lat": 27.9755,
+  "lon": -82.5332,
+  "faa_cargo_rank_2023": 34,
+  "landed_weight_lb_2023": 816186930
+ },
+ {
+  "code": "SAT",
+  "name": "San Antonio, TX",
+  "state": "TX",
+  "lat": 29.5337,
+  "lon": -98.4698,
+  "faa_cargo_rank_2023": 35,
+  "landed_weight_lb_2023": 786693470
+ },
+ {
+  "code": "LRD",
+  "name": "Laredo, TX",
+  "state": "TX",
+  "lat": 27.5438,
+  "lon": -99.4616,
+  "faa_cargo_rank_2023": 36,
+  "landed_weight_lb_2023": 775220231
+ },
+ {
+  "code": "ELP",
+  "name": "El Paso, TX",
+  "state": "TX",
+  "lat": 31.8099,
+  "lon": -106.3756,
+  "faa_cargo_rank_2023": 37,
+  "landed_weight_lb_2023": 768400616
+ },
+ {
+  "code": "MHT",
+  "name": "Manchester, NH",
+  "state": "NH",
+  "lat": 42.9326,
+  "lon": -71.4357,
+  "faa_cargo_rank_2023": 38,
+  "landed_weight_lb_2023": 729424980
+ },
+ {
+  "code": "CLT",
+  "name": "Charlotte, NC",
+  "state": "NC",
+  "lat": 35.214,
+  "lon": -80.9431,
+  "faa_cargo_rank_2023": 39,
+  "landed_weight_lb_2023": 727748760
+ },
+ {
+  "code": "MSP",
+  "name": "Minneapolis, MN",
+  "state": "MN",
+  "lat": 44.8801,
+  "lon": -93.2217,
+  "faa_cargo_rank_2023": 40,
+  "landed_weight_lb_2023": 725187225
+ },
+ {
+  "code": "AUS",
+  "name": "Austin, TX",
+  "state": "TX",
+  "lat": 30.1975,
+  "lon": -97.662,
+  "faa_cargo_rank_2023": 41,
+  "landed_weight_lb_2023": 704802540
+ },
+ {
+  "code": "MCI",
+  "name": "Kansas City, MO",
+  "state": "MO",
+  "lat": 39.3017,
+  "lon": -94.7139,
+  "faa_cargo_rank_2023": 42,
+  "landed_weight_lb_2023": 701661790
+ },
+ {
+  "code": "DTW",
+  "name": "Detroit, MI",
+  "state": "MI",
+  "lat": 42.2138,
+  "lon": -83.3538,
+  "faa_cargo_rank_2023": 43,
+  "landed_weight_lb_2023": 699372836
+ },
+ {
+  "code": "RIC",
+  "name": "Richmond, VA",
+  "state": "VA",
+  "lat": 37.5052,
+  "lon": -77.3197,
+  "faa_cargo_rank_2023": 44,
+  "landed_weight_lb_2023": 694904210
+ },
+ {
+  "code": "LCK",
+  "name": "Columbus, OH",
+  "state": "OH",
+  "lat": 39.8138,
+  "lon": -82.9278,
+  "faa_cargo_rank_2023": 45,
+  "landed_weight_lb_2023": 683221199
+ },
+ {
+  "code": "ABE",
+  "name": "Allentown/Bethlehem, PA",
+  "state": "PA",
+  "lat": 40.6518,
+  "lon": -75.4428,
+  "faa_cargo_rank_2023": 46,
+  "landed_weight_lb_2023": 680234950
+ },
+ {
+  "code": "GEG",
+  "name": "Spokane, WA",
+  "state": "WA",
+  "lat": 47.6199,
+  "lon": -117.534,
+  "faa_cargo_rank_2023": 47,
+  "landed_weight_lb_2023": 623220893
+ },
+ {
+  "code": "RDU",
+  "name": "Raleigh/Durham, NC",
+  "state": "NC",
+  "lat": 35.8787,
+  "lon": -78.7873,
+  "faa_cargo_rank_2023": 48,
+  "landed_weight_lb_2023": 620666155
+ },
+ {
+  "code": "SMF",
+  "name": "Sacramento, CA",
+  "state": "CA",
+  "lat": 38.6954,
+  "lon": -121.591,
+  "faa_cargo_rank_2023": 49,
+  "landed_weight_lb_2023": 619384950
+ },
+ {
+  "code": "BFI",
+  "name": "Seattle, WA",
+  "state": "WA",
+  "lat": 47.527,
+  "lon": -122.2999,
+  "faa_cargo_rank_2023": 50,
+  "landed_weight_lb_2023": 601203215
+ },
+ {
+  "code": "RNO",
+  "name": "Reno, NV",
+  "state": "NV",
+  "lat": 39.4991,
+  "lon": -119.768,
+  "faa_cargo_rank_2023": 51,
+  "landed_weight_lb_2023": 576130140
+ },
+ {
+  "code": "PIT",
+  "name": "Pittsburgh, PA",
+  "state": "PA",
+  "lat": 40.4915,
+  "lon": -80.2329,
+  "faa_cargo_rank_2023": 53,
+  "landed_weight_lb_2023": 549182598
+ },
+ {
+  "code": "GSP",
+  "name": "Greenville/Greer/Spartanburg, SC",
+  "state": "SC",
+  "lat": 34.8957,
+  "lon": -82.2189,
+  "faa_cargo_rank_2023": 54,
+  "landed_weight_lb_2023": 542527148
+ },
+ {
+  "code": "BIL",
+  "name": "Billings, MT",
+  "state": "MT",
+  "lat": 45.8089,
+  "lon": -108.5412,
+  "faa_cargo_rank_2023": 55,
+  "landed_weight_lb_2023": 527658325
+ },
+ {
+  "code": "LAS",
+  "name": "Las Vegas, NV",
+  "state": "NV",
+  "lat": 36.0834,
+  "lon": -115.1518,
+  "faa_cargo_rank_2023": 56,
+  "landed_weight_lb_2023": 513484350
+ },
+ {
+  "code": "SAN",
+  "name": "San Diego, CA",
+  "state": "CA",
+  "lat": 32.7336,
+  "lon": -117.19,
+  "faa_cargo_rank_2023": 57,
+  "landed_weight_lb_2023": 512590950
+ },
+ {
+  "code": "JAX",
+  "name": "Jacksonville, FL",
+  "state": "FL",
+  "lat": 30.4925,
+  "lon": -81.6878,
+  "faa_cargo_rank_2023": 58,
+  "landed_weight_lb_2023": 504786493
+ },
+ {
+  "code": "MKE",
+  "name": "Milwaukee, WI",
+  "state": "WI",
+  "lat": 42.9472,
+  "lon": -87.8966,
+  "faa_cargo_rank_2023": 59,
+  "landed_weight_lb_2023": 502454228
+ },
+ {
+  "code": "FLL",
+  "name": "Fort Lauderdale, FL",
+  "state": "FL",
+  "lat": 26.0726,
+  "lon": -80.1527,
+  "faa_cargo_rank_2023": 60,
+  "landed_weight_lb_2023": 485510400
+ },
+ {
+  "code": "MHR",
+  "name": "Sacramento, CA",
+  "state": "CA",
+  "lat": 38.5547,
+  "lon": -121.298,
+  "faa_cargo_rank_2023": 61,
+  "landed_weight_lb_2023": 461106000
+ },
+ {
+  "code": "SJC",
+  "name": "San Jose, CA",
+  "state": "CA",
+  "lat": 37.3625,
+  "lon": -121.9292,
+  "faa_cargo_rank_2023": 89,
+  "landed_weight_lb_2023": 243454800
+ },
+ {
+  "code": "SCK",
+  "name": "Stockton, CA",
+  "state": "CA",
+  "lat": 37.8933,
+  "lon": -121.2381,
+  "faa_cargo_rank_2023": 91,
+  "landed_weight_lb_2023": 231652000
+ },
+ {
+  "code": "FAT",
+  "name": "Fresno, CA",
+  "state": "CA",
+  "lat": 36.7758,
+  "lon": -119.718,
+  "faa_cargo_rank_2023": 108,
+  "landed_weight_lb_2023": 157281760
+ },
+ {
+  "code": "SNA",
+  "name": "Santa Ana, CA",
+  "state": "CA",
+  "lat": 33.6751,
+  "lon": -117.8693,
+  "faa_cargo_rank_2023": 119,
+  "landed_weight_lb_2023": 120513504
+ },
+ {
+  "code": "LGB",
+  "name": "Long Beach, CA",
+  "state": "CA",
+  "lat": 33.8165,
+  "lon": -118.1499,
+  "faa_cargo_rank_2023": 122,
+  "landed_weight_lb_2023": 105943540
+ },
+ {
+  "code": "BUR",
+  "name": "Burbank, CA",
+  "state": "CA",
+  "lat": 34.2028,
+  "lon": -118.3581,
+  "faa_cargo_rank_2023": null,
+  "landed_weight_lb_2023": null
+ },
+ {
+  "code": "PSP",
+  "name": "Palm Springs, CA",
+  "state": "CA",
+  "lat": 33.8297,
+  "lon": -116.507,
+  "faa_cargo_rank_2023": null,
+  "landed_weight_lb_2023": null
+ },
+ {
+  "code": "BFL",
+  "name": "Bakersfield, CA",
+  "state": "CA",
+  "lat": 35.4336,
+  "lon": -119.057,
+  "faa_cargo_rank_2023": null,
+  "landed_weight_lb_2023": null
+ }
+]

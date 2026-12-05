@@ -12,15 +12,29 @@ def _offline(monkeypatch):
 
 
 @pytest.fixture(scope="session")
-def small_network():
-    return generate_network(n_origins=3, n_hubs=2, n_dests=4, seed=3)
+def network():
+    return generate_network(seed=7)
 
 
 @pytest.fixture(scope="session")
-def small_demand(small_network):
-    return generate_demand(small_network, days=70, seed=5)
+def demand(network):
+    return generate_demand(network, days=182, seed=11)
+
+
+@pytest.fixture(scope="session")
+def shared_session(network, demand):
+    s = PlanningSession(network=network, demand=demand, backtest_folds=3)
+    s.ensure_forecast(7)
+    return s
 
 
 @pytest.fixture()
-def session(small_network, small_demand):
-    return PlanningSession(network=small_network, demand=small_demand, backtest_folds=2)
+def session(network, demand, shared_session):
+    s = PlanningSession(network=network, demand=demand, backtest_folds=3)
+    s.forecast = shared_session.forecast
+    return s
+
+
+@pytest.fixture(scope="session")
+def peak_volumes(shared_session):
+    return shared_session.volumes("peak")[1]

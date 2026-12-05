@@ -17,38 +17,77 @@ def _rule(title: str) -> None:
     print(f"\n== {title} " + "=" * max(0, 64 - len(title)))
 
 
+def _short(v: float) -> str:
+    return f"{v / 1e6:.2f}M" if abs(v) >= 1e6 else f"{v / 1e3:.1f}k" if abs(v) >= 1e3 else f"{v:,.0f}"
+
+
+def _plan_line(plan: dict[str, object]) -> str:
+    by = plan["by_product"]
+    assert isinstance(by, list)
+    sl = "  ".join(f"{b['product']} {b['service_level']:.2%}" for b in by)
+    return (
+        f"  cost={plan['total_cost']:,.0f}  service={plan['service_level']:.2%} ({sl})\n"
+        f"  unserved={_short(float(plan['unserved']))}  flex used={_short(float(plan['flex_capacity_used']))}"  # type: ignore[arg-type]
+    )
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
     tools = build_tools(session)
 
-    _rule("Network (synthetic)")
-    print(json.dumps(call_tool(tools, "network_summary", {}), indent=2))
+    _rule("Network (real airport locations, synthetic volumes)")
+    n = call_tool(tools, "network_summary", {})
+    print(
+        f"  {n['super_hubs']} super-hubs, {n['regional_hubs']} regional hubs, {n['gateways']} gateways, "
+        f"{n['arcs']} arcs {n['arcs_by_mode']}, {n['commodities']:,} commodities"
+    )
+    print(
+        "  avg pieces/day, last 28d: "
+        + "  ".join(f"{c} {_short(v)}" for c, v in n["avg_daily_pieces_last_28d"].items())
+    )
 
-    _rule(f"Forecast: next {args.horizon} days")
+    _rule(f"Forecast: next {args.horizon} days (pieces)")
     fc = call_tool(tools, "forecast_volume", {"horizon_days": args.horizon})
-    for day, vol in fc["daily_totals"].items():
-        print(f"  {day}  {vol:>9,.0f}")
+    codes = list(fc["by_product"])
+    print("  " + " " * 16 + "".join(f"{c:>9}" for c in codes) + f"{'total':>9}")
+    for i, (day, vol) in enumerate(fc["daily_totals"].items()):
+        print(
+            f"  {day}" + "".join(f"{_short(fc['by_product'][c]['daily'][i]):>9}" for c in codes) + f"{_short(vol):>9}"
+        )
     bt = fc["backtest_wape"]
     print(f"  peak day: {fc['peak_day']['date']}")
     print(f"  backtest WAPE  holt-winters={bt['holt_winters']:.1%}  seasonal-naive={bt['seasonal_naive']:.1%}")
 
-    for flex in (0.0, args.flex):
-        _rule(f"Peak-day plan (flex pool = {flex:.0f})")
-        plan = call_tool(tools, "optimize_network", {"day": "peak", "flex_capacity": flex})
+    _rule("Peak-day plan")
+    plan = call_tool(tools, "optimize_network", {"day": "peak"})
+    print(_plan_line(plan))
+    for b in plan["bottlenecks"]:
         print(
-            f"  cost={plan['total_cost']:,.0f}  service={plan['service_level']:.1%}  "
-            f"unserved={plan['unserved']:,.1f}  flex used={plan['flex_capacity_used']:,.0f}"
+            f"  {b['arc']:<16} util={b['utilization']:.0%}  flow={_short(b['flow']):>7}/"
+            f"{_short(b['capacity'] + b['added_capacity']):<7} marginal={b['marginal_value_per_piece']:.2f}/piece"
         )
-        for b in plan["bottlenecks"]:
-            print(
-                f"  {b['arc']:<8} util={b['utilization']:.0%}  flow={b['flow']:>6,.0f}/"
-                f"{b['capacity'] + b['added_capacity']:<6,.0f} marginal={b['marginal_value_per_unit']:.2f}"
-            )
 
     _rule(f"Stress test: demand x{args.surge}")
-    surge = call_tool(tools, "optimize_network", {"day": "peak", "demand_multiplier": args.surge})
-    print(f"  cost={surge['total_cost']:,.0f}  service={surge['service_level']:.1%}  unserved={surge['unserved']:,.1f}")
+    print(_plan_line(call_tool(tools, "optimize_network", {"day": "peak", "demand_multiplier": args.surge})))
+    _rule(f"Stress test x{args.surge} + flex lift pool {_short(args.flex)}")
+    print(
+        _plan_line(
+            call_tool(
+                tools, "optimize_network", {"day": "peak", "demand_multiplier": args.surge, "flex_capacity": args.flex}
+            )
+        )
+    )
+    _rule(f"Hub weather: {args.weather_hub} sort at {args.weather_pct:.0f}%")
+    print(
+        _plan_line(
+            call_tool(
+                tools,
+                "optimize_network",
+                {"day": "peak", "weather_hub": args.weather_hub, "sort_capacity_pct": args.weather_pct},
+            )
+        )
+    )
 
     agent = FlowCastAgent(session, make_backend(args.model))
     _rule(f"Agent ({agent.backend.name})")
@@ -56,7 +95,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     print("  tools called: " + ", ".join(t["tool"] for t in result.trace))
     print()
     print(result.answer)
-    print(f"\n(done in {time.perf_counter() - t0:.1f}s; all data synthetic)")
+    print(f"\n(done in {time.perf_counter() - t0:.1f}s; all volumes synthetic)")
     return 0
 
 
@@ -106,24 +145,26 @@ def cmd_export_web(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="flowcast", description="Agentic logistics forecasting + optimization.")
+    p = argparse.ArgumentParser(prog="flowcast", description="Agentic air-network forecasting + optimization.")
     p.add_argument("--version", action="version", version=f"flowcast {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--seed", type=int, default=7, help="synthetic network/demand seed")
-        sp.add_argument("--days", type=int, default=120, help="days of synthetic history")
+        sp.add_argument("--days", type=int, default=182, help="days of synthetic history")
         sp.add_argument("--model", default=None, help="xAI model (default: $XAI_MODEL or grok-4.7)")
         sp.add_argument("--solver", choices=SOLVERS, default="glop", help="LP backend (highs needs highspy)")
 
     d = sub.add_parser("demo", help="end-to-end run: forecast -> optimize -> agent")
     common(d)
     d.add_argument("--horizon", type=int, default=7)
-    d.add_argument("--flex", type=float, default=300.0, help="flexible capacity pool (units/day)")
+    d.add_argument("--flex", type=float, default=300_000.0, help="flexible overnight lift pool (pieces/day)")
     d.add_argument("--surge", type=float, default=1.25, help="demand multiplier for the stress test")
+    d.add_argument("--weather-hub", default="MEM", help="hub whose sort is reduced in the weather scenario")
+    d.add_argument("--weather-pct", type=float, default=60.0, help="weather sort capacity, percent of normal")
     d.add_argument(
         "--question",
-        default="Plan next week's peak day and tell me where to put flexible capacity.",
+        default="Plan next week's peak day and tell me where to put flexible lift.",
     )
     d.set_defaults(func=cmd_demo)
 
@@ -141,14 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("report", help="write charts, flow GIF and an HTML dashboard (needs flowcast[viz])")
     common(r)
     r.add_argument("--out", default="docs/img")
-    r.add_argument("--flex", type=float, default=300.0)
+    r.add_argument("--flex", type=float, default=300_000.0)
     r.add_argument("--no-gif", action="store_true")
     r.set_defaults(func=cmd_report)
 
     w = sub.add_parser("export-web", help="export real model runs to JSON for the animated dashboard")
     common(w)
     w.add_argument("--out", default="docs/data/flowcast.json")
-    w.add_argument("--flex", type=float, default=300.0)
+    w.add_argument("--flex", type=float, default=300_000.0)
     w.set_defaults(func=cmd_export_web)
 
     m = sub.add_parser("mcp", help="serve the planning tools over MCP (stdio)")

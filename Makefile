@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test eval demo docs web preview serve docker check clean
+.PHONY: install lint typecheck test eval demo docs web preview serve docker check clean geo
 
 PY ?= python
 
@@ -27,10 +27,15 @@ docs: web preview ## regenerate static charts, dashboard data, screenshot and pr
 web:              ## export real model runs to docs/data/flowcast.json for the animated dashboard
 	flowcast export-web --out docs/data/flowcast.json
 
-preview:          ## screenshot + animated preview of the dashboard (needs playwright, Chrome, ffmpeg)
-	$(PY) scripts/capture.py --site docs --screenshot docs/img/dashboard.png --wait 9
+preview:          ## screenshots + animated preview of the dashboard (needs playwright, Chrome, ffmpeg)
+	$(PY) scripts/capture.py --site docs --screenshot docs/img/dashboard.png --wait 6
+	$(PY) scripts/capture.py --site docs --screenshot docs/img/dashboard-socal.png --query "?zoom=socal" --wait 4 --height 1000
+	$(PY) scripts/capture.py --site docs --screenshot docs/img/dashboard-weather.png --query "?view=weather" --wait 4
 	$(PY) scripts/capture.py --site docs --gif docs/img/dashboard.gif --mp4 docs/img/dashboard.mp4 \
-	  --query "?demo=tour&interval=3800" --seconds 14 --gif-crop-height 1010 --gif-fps 8 --gif-width 820
+	  --query "?demo=tour&interval=3200" --seconds 14 --gif-crop-height 1180 --gif-fps 6 --gif-width 720
+
+geo:              ## rebuild package geo data from vendored us-atlas (+ FAA/OurAirports inputs if given)
+	$(PY) scripts/build_geo.py --package src/flowcast $(if $(FAA),--faa $(FAA) --ourairports $(OURAIRPORTS),)
 
 serve:            ## serve the dashboard locally at http://localhost:8000
 	$(PY) -m http.server 8000 --directory docs
