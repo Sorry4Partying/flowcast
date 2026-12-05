@@ -84,6 +84,17 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return eval_main(live=args.live, json_out=args.json_out)
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from .viz import write_report
+
+    session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
+    for path in write_report(session, Path(args.out), flex_pool=args.flex, gif=not args.no_gif):
+        print(f"wrote {path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="flowcast", description="Agentic logistics forecasting + optimization.")
     p.add_argument("--version", action="version", version=f"flowcast {__version__}")
@@ -116,6 +127,13 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--live", action="store_true", help="score Grok instead of the mock (needs XAI_API_KEY)")
     e.add_argument("--json-out", default=None, help="write results as JSON")
     e.set_defaults(func=cmd_eval)
+
+    r = sub.add_parser("report", help="write charts, flow GIF and an HTML dashboard (needs flowcast[viz])")
+    common(r)
+    r.add_argument("--out", default="docs/img")
+    r.add_argument("--flex", type=float, default=300.0)
+    r.add_argument("--no-gif", action="store_true")
+    r.set_defaults(func=cmd_report)
 
     m = sub.add_parser("mcp", help="serve the planning tools over MCP (stdio)")
     common(m)
