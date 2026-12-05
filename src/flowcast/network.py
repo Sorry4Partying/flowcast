@@ -99,17 +99,24 @@ def generate_network(
     rng = np.random.default_rng(seed)
     nodes: dict[str, Node] = {}
 
-    def place(prefix: str, kind: str, n: int, spread: float, center: tuple[float, float] | None) -> None:
-        for i in range(1, n + 1):
-            if center is None:
-                x, y = rng.uniform(0, 1000, size=2)
-            else:
-                x, y = np.clip(rng.normal(center, spread), 0, 1000)
-            nodes[f"{prefix}{i}"] = Node(f"{prefix}{i}", kind, float(x), float(y))
+    def far_enough(x: float, y: float, min_gap: float = 80.0) -> bool:
+        return all(math.hypot(x - n.x, y - n.y) >= min_gap for n in nodes.values())
 
-    place("H", "hub", n_hubs, 120.0, (500.0, 500.0))
-    place("O", "origin", n_origins, 0.0, None)
-    place("D", "dest", n_dests, 0.0, None)
+    # Hubs sit on a jittered ring around the centre so regional hubs are distinct.
+    phase = rng.uniform(0, 2 * math.pi)
+    for i in range(n_hubs):
+        ang = phase + 2 * math.pi * i / n_hubs + rng.normal(0, 0.15)
+        r = rng.uniform(170, 260)
+        nodes[f"H{i + 1}"] = Node(f"H{i + 1}", "hub", 500 + r * math.cos(ang), 500 + r * math.sin(ang))
+
+    # Origins and destinations are spread uniformly, rejecting points too close to others.
+    for prefix, kind, n in (("O", "origin", n_origins), ("D", "dest", n_dests)):
+        for i in range(1, n + 1):
+            for _ in range(200):
+                x, y = (float(v) for v in rng.uniform(30, 970, size=2))
+                if far_enough(x, y):
+                    break
+            nodes[f"{prefix}{i}"] = Node(f"{prefix}{i}", kind, x, y)
 
     origins = [k for k, v in nodes.items() if v.kind == "origin"]
     hubs = [k for k, v in nodes.items() if v.kind == "hub"]
