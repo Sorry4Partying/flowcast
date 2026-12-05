@@ -33,7 +33,8 @@ def load_passages() -> list[Passage]:
     for entry in sorted(resources.files("flowcast.playbooks").iterdir(), key=lambda p: p.name):
         if not entry.name.endswith(".md"):
             continue
-        doc, heading, buf = entry.name[:-3], "", []
+        doc, heading = entry.name[:-3], ""
+        buf: list[str] = []
         for line in entry.read_text(encoding="utf-8").splitlines():
             if line.startswith("## "):
                 if buf:
@@ -67,9 +68,7 @@ class KnowledgeBase:
             for t in q:
                 if t in tf:
                     f = tf[t]
-                    s += self.idf[t] * f * (self.k1 + 1) / (
-                        f + self.k1 * (1 - self.b + self.b * len(d) / self.avgdl)
-                    )
+                    s += self.idf[t] * f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * len(d) / self.avgdl))
             if s > 0:
                 scored.append((s, p))
         return sorted(scored, key=lambda x: -x[0])[:k]

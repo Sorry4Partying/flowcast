@@ -107,7 +107,7 @@ def forecast_network(
     by_lane: dict[Lane, np.ndarray] = {}
     methods: dict[Lane, str] = {}
     hw_scores, naive_scores, weights = [], [], []
-    last_date = None
+    last_date: pd.Timestamp | None = None
     for o, d in lanes:
         s = lane_series(demand, o, d)
         hist = s.to_numpy(dtype=float)
@@ -121,6 +121,8 @@ def forecast_network(
                 hw_scores.append(bt["holt_winters"])
                 naive_scores.append(bt["seasonal_naive"])
                 weights.append(hist[-28:].mean())
+    if last_date is None:
+        raise ValueError("no lanes to forecast")
     dates = pd.date_range(last_date + pd.Timedelta(days=1), periods=horizon, freq="D")
     if weights:
         w = np.asarray(weights)

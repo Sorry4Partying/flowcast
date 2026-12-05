@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import TextIO
+from typing import Any, TextIO
 
 from . import __version__
 from .tools import PlanningSession, build_tools, call_tool, mcp_tool_specs
@@ -21,10 +21,11 @@ class MCPServer:
     def __init__(self, session: PlanningSession):
         self.tools = build_tools(session)
 
-    def handle(self, req: dict) -> dict | None:
+    def handle(self, req: dict[str, Any]) -> dict[str, Any] | None:
         method, rid = req.get("method"), req.get("id")
         if rid is None:  # notification, e.g. notifications/initialized
             return None
+        result: dict[str, Any]
         if method == "initialize":
             result = {
                 "protocolVersion": PROTOCOL_VERSION,

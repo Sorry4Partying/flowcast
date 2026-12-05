@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -72,7 +73,7 @@ class Network:
     def path_transit(self, path: list[str]) -> float:
         return sum(self.arcs[(a, b)].transit_h for a, b in zip(path, path[1:], strict=False))
 
-    def summary(self) -> dict:
+    def summary(self) -> dict[str, Any]:
         return {
             "origins": len(self.of_kind("origin")),
             "hubs": len(self.of_kind("hub")),
@@ -98,7 +99,7 @@ def generate_network(
     rng = np.random.default_rng(seed)
     nodes: dict[str, Node] = {}
 
-    def place(prefix: str, kind: str, n: int, spread: float, center: tuple[float, float] | None):
+    def place(prefix: str, kind: str, n: int, spread: float, center: tuple[float, float] | None) -> None:
         for i in range(1, n + 1):
             if center is None:
                 x, y = rng.uniform(0, 1000, size=2)
@@ -116,7 +117,7 @@ def generate_network(
 
     arcs: dict[ArcKey, Arc] = {}
 
-    def add(src: str, dst: str, cap_lo: float, cap_hi: float, rate: float, speed: float):
+    def add(src: str, dst: str, cap_lo: float, cap_hi: float, rate: float, speed: float) -> None:
         d = _dist(nodes[src], nodes[dst])
         arcs[(src, dst)] = Arc(
             src=src,

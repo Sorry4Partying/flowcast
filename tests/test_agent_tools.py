@@ -1,7 +1,9 @@
 import io
 import json
 
-from flowcast.agent import FlowCastAgent, MockPlanner, make_backend
+import pytest
+
+from flowcast.agent import FlowCastAgent, MockPlanner, Reply, make_backend, parse_intent
 from flowcast.mcp_server import MCPServer
 from flowcast.rag import KnowledgeBase
 from flowcast.tools import build_tools, call_tool, mcp_tool_specs, openai_tool_specs
@@ -44,12 +46,34 @@ def test_backend_defaults_to_mock():
 
 
 def test_agent_loop_offline(session):
-    result = FlowCastAgent(session).run("Where should flexible capacity go?")
+    result = FlowCastAgent(session).run("Plan next week and tell me where flexible capacity should go.")
     tools_used = [t["tool"] for t in result.trace]
     assert result.backend == "mock"
-    assert tools_used[:2] == ["network_summary", "forecast_volume"]
-    assert "optimize_network" in tools_used and "search_playbook" in tools_used
-    assert "Peak plan" in result.answer and "synthetic" in result.answer
+    assert tools_used[0] == "forecast_volume"
+    assert tools_used.count("optimize_network") == 2  # base plan + flex plan
+    assert "search_playbook" in tools_used
+    assert "Peak plan" in result.answer and "Rebalancing" in result.answer
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("add 120 units on H2->D4", ("H2->D4", 120.0)),
+        ("what if H1 -> D3 loses 40?", ("H1->D3", -40.0)),
+        ("cut O2->H1 by 25 units", ("O2->H1", -25.0)),
+    ],
+)
+def test_parse_intent_what_if(question, expected):
+    assert parse_intent(question).what_if == expected
+
+
+def test_parse_intent_multiplier_and_flex():
+    assert parse_intent("demand 20% hot").multiplier == pytest.approx(1.2)
+    assert parse_intent("stress at 1.75x").multiplier == pytest.approx(1.75)
+    assert parse_intent("we have 400 units of flex").flex == 400
+    assert parse_intent("what does the playbook say about surges?").multiplier is None
+    open_q = parse_intent("hello")
+    assert open_q.summary and open_q.forecast and open_q.plan
 
 
 def test_mcp_round_trip(session):
@@ -91,3 +115,25 @@ def test_xai_backend_parses_tool_calls(monkeypatch):
     assert reply.tool_calls[0].name == "forecast_volume"
     assert reply.tool_calls[0].arguments == {"horizon_days": 5}
     assert str(agent_mod.XAIBackend("k").client.base_url).startswith("https://api.x.ai/v1")
+
+
+def test_eval_suite_passes_offline():
+    from flowcast.evaluation import run_suite
+
+    results = run_suite()
+    failed = [r for r in results if not r.passed]
+    assert len(results) >= 20 and not failed, failed
+
+
+def test_eval_suite_catches_a_bad_agent(session):
+    """The harness must fail an agent that answers without calling tools."""
+    from flowcast.evaluation import AGENT_CASES, run_agent_case
+
+    class Lazy:
+        name = "lazy"
+
+        def chat(self, messages, tools):
+            return Reply("Looks fine to me.", [])
+
+    results = [run_agent_case(c, session, Lazy()) for c in AGENT_CASES]
+    assert not any(r.passed for r in results)

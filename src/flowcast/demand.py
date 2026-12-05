@@ -36,9 +36,7 @@ def generate_demand(
         noise = rng.lognormal(0.0, 0.08, size=days)
         surge = np.where(rng.random(days) < surge_prob, rng.uniform(1.3, 1.8, size=days), 1.0)
         vol = np.maximum(0.0, base * trend * season * noise * surge)
-        frames.append(
-            pd.DataFrame({"date": dates, "origin": origin, "dest": dest, "volume": vol.round(1)})
-        )
+        frames.append(pd.DataFrame({"date": dates, "origin": origin, "dest": dest, "volume": vol.round(1)}))
     return pd.concat(frames, ignore_index=True)
 
 

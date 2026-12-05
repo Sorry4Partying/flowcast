@@ -48,10 +48,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
     _rule(f"Stress test: demand x{args.surge}")
     surge = call_tool(tools, "optimize_network", {"day": "peak", "demand_multiplier": args.surge})
-    print(
-        f"  cost={surge['total_cost']:,.0f}  service={surge['service_level']:.1%}  "
-        f"unserved={surge['unserved']:,.1f}"
-    )
+    print(f"  cost={surge['total_cost']:,.0f}  service={surge['service_level']:.1%}  unserved={surge['unserved']:,.1f}")
 
     agent = FlowCastAgent(session, make_backend(args.model))
     _rule(f"Agent ({agent.backend.name})")
@@ -79,6 +76,12 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
     MCPServer(PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)).serve()
     return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    from .evaluation import main as eval_main
+
+    return eval_main(live=args.live, json_out=args.json_out)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,6 +112,11 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--json", action="store_true")
     a.set_defaults(func=cmd_ask)
 
+    e = sub.add_parser("eval", help="run the offline eval suite (agent tool use + optimizer invariants)")
+    e.add_argument("--live", action="store_true", help="score Grok instead of the mock (needs XAI_API_KEY)")
+    e.add_argument("--json-out", default=None, help="write results as JSON")
+    e.set_defaults(func=cmd_eval)
+
     m = sub.add_parser("mcp", help="serve the planning tools over MCP (stdio)")
     common(m)
     m.set_defaults(func=cmd_mcp)
@@ -117,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    return int(args.func(args))
 
 
 if __name__ == "__main__":

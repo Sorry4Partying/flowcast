@@ -174,7 +174,7 @@ def _solve_highs(lp: LinearProgram) -> LPSolution:
     except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise RuntimeError("HiGHS backend needs `pip install flowcast[highs]` (highspy)") from exc
 
-    h = highspy.Highs()
+    h = highspy.Highs()  # type: ignore[no-untyped-call]
     h.setOptionValue("output_flag", False)
     model = highspy.HighsLp()
     n, m = len(lp.cost), len(lp.rows)

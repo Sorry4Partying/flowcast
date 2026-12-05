@@ -17,7 +17,7 @@ import pandas as pd
 
 from .demand import generate_demand
 from .forecast import NetworkForecast, forecast_network
-from .network import Network, generate_network
+from .network import Lane, Network, generate_network
 from .optimize import OptimizeResult, Solver, optimize_flows, what_if_capacity
 from .rag import KnowledgeBase
 
@@ -36,7 +36,7 @@ class PlanningSession:
     solver: Solver = "glop"
 
     @classmethod
-    def synthetic(cls, seed: int = 7, days: int = 120, **kw) -> PlanningSession:
+    def synthetic(cls, seed: int = 7, days: int = 120, **kw: Any) -> PlanningSession:
         net = generate_network(seed=seed)
         return cls(network=net, demand=generate_demand(net, days=days, seed=seed + 4), **kw)
 
@@ -47,7 +47,7 @@ class PlanningSession:
             )
         return self.forecast
 
-    def volumes(self, day: int | str = "peak", multiplier: float = 1.0) -> tuple[int, dict]:
+    def volumes(self, day: int | str = "peak", multiplier: float = 1.0) -> tuple[int, dict[Lane, float]]:
         fc = self.ensure_forecast(self.forecast.horizon if self.forecast else 7)
         idx = fc.peak_day_index() if day == "peak" else int(day)
         idx = max(0, min(idx, fc.horizon - 1))
@@ -59,7 +59,7 @@ class Tool:
     name: str
     description: str
     parameters: dict[str, Any]
-    fn: Callable[..., dict]
+    fn: Callable[..., dict[str, Any]]
 
 
 def _parse_arc(label: str) -> tuple[str, str]:
@@ -70,7 +70,7 @@ def _parse_arc(label: str) -> tuple[str, str]:
 
 
 def build_tools(session: PlanningSession) -> dict[str, Tool]:
-    def network_summary() -> dict:
+    def network_summary() -> dict[str, Any]:
         hist = session.demand.groupby("date")["volume"].sum()
         return {
             **session.network.summary(),
@@ -79,7 +79,7 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
             "data": "synthetic",
         }
 
-    def forecast_volume(horizon_days: int = 7, top_lanes: int = 5) -> dict:
+    def forecast_volume(horizon_days: int = 7, top_lanes: int = 5) -> dict[str, Any]:
         fc = session.ensure_forecast(int(horizon_days))
         totals = fc.daily_totals()
         peak = fc.peak_day_index()
@@ -89,7 +89,9 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
         )[: int(top_lanes)]
         return {
             "horizon_days": fc.horizon,
-            "daily_totals": {d.strftime("%Y-%m-%d (%a)"): round(float(v), 1) for d, v in totals.items()},
+            "daily_totals": {
+                d.strftime("%Y-%m-%d (%a)"): round(float(v), 1) for d, v in zip(fc.dates, totals, strict=True)
+            },
             "peak_day": {"index": peak, "date": fc.dates[peak].strftime("%Y-%m-%d (%a)")},
             "top_lanes": [{"lane": lane, "volume": round(v, 1)} for lane, v in lane_tot],
             "backtest_wape": {k: round(v, 4) for k, v in fc.backtest_wape.items()},
@@ -98,7 +100,7 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
 
     def optimize_network(
         day: int | str = "peak", flex_capacity: float = 0.0, demand_multiplier: float = 1.0
-    ) -> dict:
+    ) -> dict[str, Any]:
         idx, vols = session.volumes(day, float(demand_multiplier))
         res = optimize_flows(session.network, vols, flex_pool=float(flex_capacity), solver=session.solver)
         session.plan, session.plan_day = res, idx
@@ -110,18 +112,15 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
             **res.to_dict(),
         }
 
-    def what_if(arc: str, delta: float, day: int | str = "peak") -> dict:
+    def what_if(arc: str, delta: float, day: int | str = "peak") -> dict[str, Any]:
         _, vols = session.volumes(day)
         return what_if_capacity(session.network, vols, _parse_arc(arc), float(delta), solver=session.solver)
 
-    def search_playbook(query: str, k: int = 3) -> dict:
+    def search_playbook(query: str, k: int = 3) -> dict[str, Any]:
         hits = session.kb.search(query, int(k))
         return {
             "query": query,
-            "results": [
-                {"doc": p.doc, "section": p.heading, "score": round(s, 3), "text": p.text}
-                for s, p in hits
-            ],
+            "results": [{"doc": p.doc, "section": p.heading, "score": round(s, 3), "text": p.text} for s, p in hits],
         }
 
     specs = [
@@ -203,18 +202,18 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
     return {t.name: t for t in specs}
 
 
-def openai_tool_specs(tools: dict[str, Tool]) -> list[dict]:
+def openai_tool_specs(tools: dict[str, Tool]) -> list[dict[str, Any]]:
     return [
         {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
         for t in tools.values()
     ]
 
 
-def mcp_tool_specs(tools: dict[str, Tool]) -> list[dict]:
+def mcp_tool_specs(tools: dict[str, Tool]) -> list[dict[str, Any]]:
     return [{"name": t.name, "description": t.description, "inputSchema": t.parameters} for t in tools.values()]
 
 
-def call_tool(tools: dict[str, Tool], name: str, args: dict | None) -> dict:
+def call_tool(tools: dict[str, Tool], name: str, args: dict[str, Any] | None) -> dict[str, Any]:
     if name not in tools:
         return {"error": f"unknown tool {name!r}", "available": sorted(tools)}
     try:
