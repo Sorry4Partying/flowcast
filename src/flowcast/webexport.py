@@ -16,6 +16,7 @@ from typing import Any
 
 from . import __version__
 from .geo import projected_arc
+from .liveview import build_live
 from .network import airports, arc_label
 from .optimize import OptimizeResult, optimize_flows
 from .products import KG_PER_PIECE, PRODUCTS
@@ -91,6 +92,7 @@ def build_payload(
     weather_hub: str = "MEM",
     weather_pct: float = 60.0,
     evals: tuple[int, int] | None = None,
+    live: bool = True,
 ) -> dict[str, Any]:
     net = session.network
     fc = session.ensure_forecast(7)
@@ -216,6 +218,7 @@ def build_payload(
             "answer": agent.answer,
         },
         "evals": {"passed": evals[0], "total": evals[1]} if evals else None,
+        "live": build_live(session) if live else None,
     }
 
 

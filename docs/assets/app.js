@@ -253,6 +253,7 @@
         ctx.fillText(`⛈ sort ${state.target.weather.sort_capacity_pct}%`, n.sx + r + 22 * z, n.sy + 26 * z); ctx.shadowBlur = 0;
       }
     }
+    window.FlowLive?.drawOverlay(ctx, now, dt);
     map.drawLabels(ctx);
     if (net.hover) drawHover(net.hover);
   }
@@ -525,6 +526,7 @@
     };
     requestAnimationFrame(frame);
     window.__flowcast = { state, net };
+    window.FlowLive?.init({ state, net, C, PRODUCT_COLOR, PRODUCT_RGB, M, pct, $, clamp, lerp, params });
     window.__flowcastReady = true;
   }
   boot().catch((err) => { document.body.insertAdjacentHTML("beforeend", `<p style="color:#ff2bd6;padding:20px">Failed to load data: ${err}</p>`); console.error(err); });

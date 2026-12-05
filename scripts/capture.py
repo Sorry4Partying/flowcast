@@ -48,6 +48,7 @@ def main() -> int:
     ap.add_argument("--gif-width", type=int, default=800)
     ap.add_argument("--gif-fps", type=int, default=10)
     ap.add_argument("--gif-crop-height", type=int, default=0, help="keep only the top N px of the page")
+    ap.add_argument("--clip-selector", default=None, help="crop the video to this element's box (measured after load)")
     ap.add_argument("--keep-video", default=None, help="also copy the raw .webm here")
     args = ap.parse_args()
 
@@ -78,8 +79,17 @@ def main() -> int:
                 record_video_size={"width": args.width, "height": args.height},
             )
             page = ctx.new_page()
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(url)
+            clip = None
+            if args.clip_selector:
+                page.wait_for_function(
+                    "document.querySelector(arguments[0]) !== null".replace("arguments[0]", repr(args.clip_selector))
+                )
+                box = page.locator(args.clip_selector).bounding_box()
+                if box:
+                    clip = (int(box["width"]) // 2 * 2, int(box["height"]) // 2 * 2, int(box["x"]), int(box["y"]))
             page.wait_for_timeout(int(args.seconds * 1000))
             video = page.video.path() if page.video else None
             ctx.close()
@@ -99,7 +109,7 @@ def main() -> int:
                         "-i",
                         video,
                         "-vf",
-                        "scale=1280:-2",
+                        (f"crop={clip[0]}:{clip[1]}:{clip[2]}:{clip[3]}," if clip else "") + "scale=1280:-2",
                         "-c:v",
                         "libx264",
                         "-pix_fmt",
@@ -115,6 +125,8 @@ def main() -> int:
                 print(f"mp4 -> {args.mp4}")
             if args.gif:
                 crop = f"crop={args.width}:{args.gif_crop_height}:0:0," if args.gif_crop_height else ""
+                if clip:
+                    crop = f"crop={clip[0]}:{clip[1]}:{clip[2]}:{clip[3]},"
                 vf = (
                     f"{crop}fps={args.gif_fps},scale={args.gif_width}:-1:flags=lanczos,split[a][b];"
                     "[a]palettegen=max_colors=128:stats_mode=diff[p];"

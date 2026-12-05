@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-04
+
+### Added
+- `flowcast.stream`: an event-at-a-time intraday stream (`label_created`, `picked_up`, `origin_scan` per product,
+  millisecond timestamps). Synthetic day generator with time-of-day curves, labels leading pickups by hours, scans
+  following pickups and untendered labels. O(1) `StreamProcessor` (about 2 to 4 µs per event), running totals with
+  tender and scan rates, a nowcast of the end of day with q80 / q95 bands, and re-forecast / re-optimize triggers.
+  Pluggable `EventSource` (JSON Lines, in-process queue; Kafka and webhook sketch in DESIGN, no new dependencies).
+- `flowcast stream` and `make stream`.
+- Dashboard live panel (neon): ticking Labels / Picked Up / First Scan counters per product in millions, actual vs
+  forecast sparklines, end-of-day projection with a ± band, trigger alert flashes, event pops on the map, scrub bar and
+  speed controls. URL parameters `t`, `speed`, `paused`, `click`, `demo`.
+- Clickable airports: drawer with live totals by product and stage, forecast vs actual, planned inbound and outbound
+  (with the re-optimized outbound after the trigger).
+- `flowcast.uld`: pieces → ULDs per type (AKE, AKH, AKC, AMJ, AAX, AMP, PMC, PAG) as max(cube, weight) with the
+  binding constraint, achieved utilization, target vs historical delta, deck mix and reference aircraft position counts.
+  Editable cube-utilization and weight sliders in the drawer.
+- `flowcast.fleet`: scheduled flights, spares and AOG tails per origin on four generic freighter types; capacity check
+  against positions, payload and cube with lead time, red / amber / green, and mitigations (pack, extra section,
+  upgauge, re-route, roll 3DA then 2DA). Departures board with utilization bars and a deck diagram that fills as
+  volume accrues; alert flashes on projected shortfalls.
+- 13 evals (7 stream, 6 capacity): 39 in total. `scripts/render_evals.py` regenerates `docs/EVALS.md`, which now shows
+  measured numbers for passing cases. `scripts/check_live.py` checks the page headlessly (no JS errors, counters tick,
+  JS/Python parity).
+- New recordings: live panel, airport drawer, hub click with ULD breakdown, capacity warning with a mitigation.
+- `live` block in the dashboard JSON.
+
+### Changed
+- `webexport.build_payload(..., live=True)` adds the `live` block; `capture.py` gains `--clip-selector`, records
+  console errors in video mode and crops GIFs to the clip.
+- `make preview` records the new stills and clips.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

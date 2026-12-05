@@ -1,6 +1,6 @@
 # FlowCast
 
-**Grok plans the network. OR-Tools does the math.** FlowCast is an agentic forecasting and flow-optimization engine for a national air network: millions of pieces a night, three service levels, real US cargo airports.
+**Grok plans the network. OR-Tools does the math.** FlowCast is an agentic forecasting and flow-optimization engine for a national air network: millions of pieces a night, three service levels, real US cargo airports. **New in 0.4:** a millisecond event stream (label created → picked up → first scan) that nowcasts the day, fires re-forecast and re-optimize triggers, and turns the live volume into ULDs and aircraft positions with early capacity warnings.
 
 [![CI](https://github.com/Sorry4Partying/flowcast/actions/workflows/ci.yml/badge.svg)](https://github.com/Sorry4Partying/flowcast/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
@@ -24,7 +24,9 @@ recommendation grounded only in tool output. The same tools are served over **MC
 
 [![Animated FlowCast dashboard: millions of pieces flow as product-coloured particles along great-circle arcs between real US cargo airports, hubs pulse with sort utilization, per-product forecasts draw in with error bands and scenarios animate between solved states](docs/img/dashboard.gif)](https://sorry4partying.github.io/flowcast/)
 
-<sub>**[Open the live dashboard →](https://sorry4partying.github.io/flowcast/)** · [MP4](docs/img/dashboard.mp4) · [still](docs/img/dashboard.png).
+[![The live panel: ticking Labels / Picked Up / First Scan counters per product, actual vs forecast sparklines with an end-of-day projection band, and a trigger alert](docs/img/live-panel.gif)](https://sorry4partying.github.io/flowcast/?demo=capacity)
+
+<sub>**[Open the live dashboard →](https://sorry4partying.github.io/flowcast/)** · [MP4](docs/img/dashboard.mp4) · [still](docs/img/dashboard.png) · [live-panel MP4](docs/img/live-panel.mp4) · [hub click → ULDs](docs/img/uld-hub-click.mp4) · [capacity warning → mitigation](docs/img/capacity-warning.mp4).
 Every number and animation comes from `docs/data/flowcast.json`, which `flowcast export-web` writes from real
 forecaster, LP and agent runs (seed 7). Airport locations and FAA cargo ranks are real public data. Hub roles,
 capacities, costs and all volumes are **synthetic**.</sub>
@@ -51,7 +53,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
 flowcast demo                      # forecast -> optimize -> stress test -> agent, fully offline
-flowcast eval                      # 26-case eval suite (agent tool use + LP invariants)
+flowcast eval                      # 39-case eval suite (agent, LP invariants, stream nowcast, aircraft capacity)
+flowcast stream --every 120        # replay a synthetic intraday event stream with nowcast and triggers (make stream)
 flowcast report --out docs/img     # static charts + flow GIF
 flowcast export-web                # re-solve every scenario -> docs/data/flowcast.json
 make serve                         # animated dashboard at http://localhost:8000
@@ -114,6 +117,27 @@ for step in range(1, self.max_steps + 1):
 tools, pass the right arguments (for example `what_if_capacity(arc="ORD->SDF", delta=-30000)` for
 "what if ORD->SDF loses 30k pieces"), and ground its answer?
 
+## Real-time intraday stream
+
+`flowcast stream` replays a synthetic day of about 74 thousand events (`label_created`, `picked_up`, `origin_scan`
+per product, millisecond timestamps) through an O(1)-per-event processor. It keeps running totals by product and
+stage, compares them with the day's forecast, nowcasts the end of the day with bands and fires re-forecast and
+re-optimize triggers on a deviation threshold. Sources are pluggable (`EventSource`: JSON Lines, in-process queue;
+Kafka and webhook consumers are a dozen lines, see [DESIGN §8](docs/DESIGN.md#8-intraday-event-stream-streampy)).
+
+```text
+ time  1DA lbl/pick/scan (M)   2DA lbl/pick/scan (M)   3DA lbl/pick/scan (M)   nowcast EOD vs forecast
+12:00   0.81/ 0.39/ 0.31        1.40/ 0.59/ 0.46        0.54/ 0.20/ 0.16       1DA -3.4%  2DA +4.2%  3DA +1.7%
+  !! 13:10 re-forecast 2DA: nowcast 3.02M vs forecast 2.82M (+7.1%)
+  !! 13:18 re-optimize on nowcast volumes: 2DA +6.9%, all products +2.2% (5.98M vs 5.85M)
+16:00   1.39/ 0.92/ 0.82        2.33/ 1.39/ 1.21        0.89/ 0.45/ 0.38       1DA -2.2%  2DA +5.4%  3DA +0.6%
+74,136 events in 0.28s = 269,482 events/s (3.7 us/event); 2 triggers
+```
+
+On 24 held-out synthetic days the end-of-day error of the scan stage is 2.65% for the static forecast, 2.16% for
+the nowcast at 12:00 and 1.14% at 16:00. A +8% 2DA surge is detected on every day, a median 103 minutes after it starts,
+and 4 of 24 forecast-matching days raise a false alarm. All events are synthetic.
+
 ## The animated dashboard
 
 `docs/` is a self-contained static web app (vanilla JS + canvas/SVG, no build step, no server) that
@@ -133,7 +157,32 @@ from vendored Census geometry. Every animation maps to a solved quantity:
 | Value bars | LP duals: cost saved per extra piece of lift or sort |
 | Week strip | Stacked forecast by product; clicking a day loads that day's own solve |
 
-`make web` regenerates the JSON, and `make preview` records the screenshot, GIF and MP4 with headless
+### Live panel, airport drawer, ULDs and aircraft capacity (0.4)
+
+A **live panel** sits under the KPIs. A simulated clock replays one synthetic day at 15 simulated minutes per second
+(`?speed=`, `?t=14:30`, `?paused=1`, scrub bar and ⚡ next-trigger button). For each product it shows ticking
+**Labels / Picked Up / First Scan** counters in millions, a sparkline of actual vs forecast, and the end-of-day
+projection with a ± band. When a re-forecast or re-optimize trigger fires, the alert strip flashes. On the map,
+events pop at their origin (ring = label, square = pickup, diamond = first scan).
+
+**Click any airport** to open a drawer with its live running totals by product and stage, forecast vs actual,
+planned inbound and outbound volume (including the re-optimized outbound after the trigger), a **ULD breakdown**
+and a **departures board**:
+
+* **ULDs.** Pieces → ULDs by type (AKE/LD3, AKH/LD3-45, AKC, AMJ/AAX, PAG/AMP, PMC) as `max(cube-limited, weight-limited)`
+  with the binding constraint, achieved utilization and the delta against target and historical packing.
+  Sliders for cube utilization and average weight recompute live as the counters tick; a main-deck vs
+  lower-deck mix is recommended and tied to aircraft positions.
+* **Aircraft.** Every origin shows scheduled flights (flight ID, destination, departure, aircraft type, synthetic
+  tail), available spares and AOG tails, with a utilization bar per flight and a deck diagram that fills as
+  volume accrues. The capacity check projects ULDs needed from the live nowcast against positions and
+  structural payload, names the binding constraint, shows the lead time before departure and flags
+  green / amber / red. Mitigations: pack tighter, add an extra section from a spare, upgauge, re-route via a hub,
+  roll 3DA then 2DA before 1DA. Projected shortfalls flash on the map and in the drawer.
+
+`?demo=capacity` and `?demo=uld&click=ONT` replay the two guided demos used for the recordings.
+
+`make web` regenerates the JSON, and `make preview` records the screenshot, GIFs and MP4s with headless
 Chrome ([`scripts/capture.py`](scripts/capture.py), which fails on any JS console error).
 
 ## What it computes
@@ -162,7 +211,9 @@ flowchart LR
     T <--> M[MCP server<br/>stdio JSON-RPC]
     G --> P((Planner))
     M <--> C[Any MCP client]
-    E[Eval suite<br/>26 cases] -.scores.-> G
+    S[Event stream<br/>label / pickup / first scan<br/>nowcast + triggers] --> O
+    S --> U[ULD + aircraft capacity<br/>positions, payload, early warning]
+    E[Eval suite<br/>39 cases] -.scores.-> G
     E -.checks.-> O
 ```
 
@@ -196,16 +247,26 @@ The full formulation, why the duals matter, the tool contract and the eval metho
 | `evaluation.py` | Agent and optimizer eval cases (`flowcast eval`) |
 | `mcp_server.py` | MCP over stdio (`initialize`, `tools/list`, `tools/call`) |
 | `viz.py` | US-map charts, per-product forecast, flow GIF, HTML report (`flowcast report`) |
+| `stream.py` | Event-driven intraday stream: `Event`, a synthetic day generator, O(1)-per-event `StreamProcessor`, nowcast with bands, reforecast / reoptimize monitor, pluggable `EventSource` (JSON Lines, in-process queue; Kafka and webhook ready) |
+| `uld.py` | Pieces → ULDs by type with cube and weight limits, per-product package profiles, deck mix, reference aircraft position configs |
+| `fleet.py` | Departures, sections, spares and AOG tails per origin; capacity check against positions and payload; mitigations; live alerts |
+| `liveview.py`, `evaluation_live.py` | Builds the `live` block of the dashboard JSON (national and per-airport time series, plan flows, fleet, ULD export, JS parity cases) and the stream / capacity evals |
 | `webexport.py` | Four scenario solves, seven daily solves, projected arcs, forecasts and agent trace → dashboard JSON (`flowcast export-web`) |
 
 ## Evals
 
-`flowcast eval` → **26/26 passing offline** ([full table](docs/EVALS.md)).
+`flowcast eval` → **39/39 passing offline** ([full table](docs/EVALS.md)).
 
 - **14 agent cases** check required and forbidden tools, argument values (piece counts such as
   `30k` and `50,000`, ground and day legs, hub-weather cuts) and answer grounding. Offline they score
   the rule-based planner. With `--live` they score Grok. A unit test makes sure the harness fails an
   agent that answers without calling tools.
+- **7 stream cases** check event conservation (labels ≥ pickups ≥ first scans, ordered, inside the volume ranges),
+  nowcast error against the static forecast on 24 held-out days, band coverage, false-alarm and detection rates
+  for the triggers, per-event latency and a JSON Lines round trip.
+- **6 capacity cases** check that the plan fits its own forecast, that shortfall never falls as demand rises,
+  early-warning lead time with a closing mitigation, 3DA-first rolling, weight as the binding constraint for heavy
+  pieces, and the live-scenario story.
 - **12 optimizer cases** check demand conservation, lift and sort feasibility, the flex budget,
   complementary slackness, monotonicity, dual-predicted cost change, surge behaviour, service
   commitments, hub-weather rerouting and GLOP/HiGHS agreement.
@@ -219,6 +280,7 @@ The full formulation, why the duals matter, the tool contract and the eval metho
 | `flowcast eval [--live] [--json-out f]` | Run the eval suite |
 | `flowcast report --out docs/img` | Write static charts, `flows.gif` and `report.html` |
 | `flowcast export-web [--out f]` | Re-run every scenario and write the dashboard JSON |
+| `flowcast stream [--scenario live\|clean] [--every MIN] [--throttle X] [--jsonl F] [--dump F]` | Replay or consume an intraday event stream; prints running totals, the nowcast and trigger alerts |
 | `flowcast mcp` | Serve the tools over MCP. Client config: `{"command": "flowcast", "args": ["mcp"]}` |
 
 Also: `make check` runs ruff, mypy --strict, pytest and the evals. `docker build -t flowcast . && docker run --rm -e XAI_API_KEY flowcast` runs the demo in a container.
@@ -275,7 +337,10 @@ Also: `make check` runs ruff, mypy --strict, pytest and the evals. `docker build
 - [x] Grok tool-calling agent, MCP server, playbook RAG
 - [x] Eval suite, charts, Docker, strict typing
 - [x] Animated dashboard on GitHub Pages, driven by real solver output
-- [ ] Streaming ingestion: rolling re-forecast and re-plan on every demand update
+- [x] Streaming ingestion: event-at-a-time nowcast with re-forecast and re-optimize triggers (0.4)
+- [x] ULD conversion and aircraft position capacity with early warnings (0.4)
+- [ ] Close the loop: apply a re-optimized plan back into the stream automatically
+- [ ] Real Kafka / webhook adapters behind the `EventSource` protocol
 - [ ] Multi-period model with backlog carry-over between sorts
 - [ ] Quantile forecasts feeding chance-constrained capacity buffers
 - [ ] Grok live search for external disruption signals (weather, events)

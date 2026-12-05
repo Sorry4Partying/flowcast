@@ -37,7 +37,7 @@
   <section class="kpis" id="kpis"></section>
 
   <section class="panel map">
-    <div class="panel-h"><span>Optimized overnight network · continental US</span><span class="sub" id="mapSub"></span></div>
+    <div class="panel-h"><span>Optimized overnight network · continental US <small class="sub">click an airport for live totals, ULDs and departures</small></span><span class="sub" id="mapSub"></span></div>
     <div class="canvas-wrap us"><canvas id="net" aria-label="Animated map of optimized flows between US cargo airports"></canvas><div class="tip" id="tip"></div>
       <div class="map-tools"><button class="mini" id="zoomSoCal" type="button">SoCal</button><button class="mini" id="zoomEast" type="button">East Coast</button><button class="mini" id="zoomReset" type="button">US</button></div>
     </div>
@@ -46,6 +46,7 @@
       <span class="legend-sep"></span><span class="pk"></span>1 particle ≈ <b id="unitsPerParticle"></b> pieces
       <span class="legend-sep"></span><span class="ln air"></span>overnight air <span class="ln day"></span>deferred day air <span class="ln gnd"></span>ground-assisted
       <span class="legend-sep"></span><span class="lg ci"></span>hub (ring = sort utilization) <span class="ln hot"></span>binding leg (dual &gt; 0.5/piece) <span class="ln flex"></span>flex lift
+      <span class="legend-sep"></span><span class="ev ring"></span>label <span class="ev sq"></span>pickup <span class="ev dia"></span>first scan <span class="ln hot"></span>capacity halo (amber/red)
       <span class="legend-sep"></span><span class="hint">scroll to zoom · drag to pan · double-click to reset</span>
     </div>
   </section>
@@ -87,6 +88,7 @@
   </footer>
 </div>
 <script src="assets/usmap.js"></script>
+<script src="assets/live.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

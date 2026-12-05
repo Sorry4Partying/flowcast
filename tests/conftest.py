@@ -38,3 +38,10 @@ def session(network, demand, shared_session):
 @pytest.fixture(scope="session")
 def peak_volumes(shared_session):
     return shared_session.volumes("peak")[1]
+
+
+@pytest.fixture(scope="session")
+def live_payload(shared_session):
+    from flowcast.liveview import build_live
+
+    return build_live(shared_session)

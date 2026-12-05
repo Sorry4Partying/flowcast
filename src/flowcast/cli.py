@@ -6,6 +6,8 @@ import argparse
 import json
 import sys
 import time
+from collections.abc import Iterable, Iterator
+from typing import Any
 
 from . import __version__
 from .agent import FlowCastAgent, make_backend
@@ -144,6 +146,87 @@ def cmd_export_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _hhmm(ms: int) -> str:
+    m = ms // 60_000
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def cmd_stream(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from . import stream as st
+    from .products import PRODUCT_CODES
+
+    session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
+    fc = session.ensure_forecast(7)
+    forecast = {pf.product.code: float(pf.values[args.day]) for pf in fc.products}
+    gateways = tuple(sorted({o for o, _ in session.network.lanes}))
+    weights = {c: np.ones(len(gateways)) / len(gateways) for c in PRODUCT_CODES}
+    if args.jsonl:
+        fh = sys.stdin if args.jsonl == "-" else open(args.jsonl, encoding="utf-8")
+        source: Iterable[st.Event] = st.JsonLinesSource(fh)
+        origin = f"JSON Lines from {'stdin' if args.jsonl == '-' else args.jsonl}"
+    else:
+        cfg = st.LIVE_SCENARIO if args.scenario == "live" else st.DayConfig()
+        day = st.generate_day(forecast, weights, gateways, seed=args.stream_seed, cfg=cfg)
+        source = day.events() if args.dump is None else _tee(day, args.dump)
+        origin = f"synthetic day (seed {args.stream_seed}, {args.scenario} scenario)"
+    print(f"flowcast stream: {origin}")
+    print("forecast labels: " + "  ".join(f"{c} {_short(v)}" for c, v in forecast.items()))
+    bands = st.calibrate_bands(forecast)
+    fired: list[st.Trigger] = []
+
+    def on_trigger(t: st.Trigger) -> None:
+        fired.append(t)
+        print(f"  !! {t.message()}")
+
+    proc = st.StreamProcessor(forecast, bands=bands, on_trigger=on_trigger)
+    print(
+        f"\n{'time':>5}  "
+        + "  ".join(f"{c} lbl/pick/scan (M)".ljust(22) for c in PRODUCT_CODES)
+        + "  nowcast EOD vs forecast"
+    )
+
+    def row(snap: st.Snapshot) -> None:
+        if snap.ts_ms % (args.every * 60_000) or snap.ts_ms == 0:
+            return
+        cells = "  ".join(
+            "/".join(f"{snap.totals[p, s] / 1e6:5.2f}" for s in range(3)).ljust(22) for p in range(len(PRODUCT_CODES))
+        )
+        dev = "  ".join(f"{c} {snap.eod[p, 0] / forecast[c] - 1:+.1%}" for p, c in enumerate(PRODUCT_CODES))
+        print(f"{_hhmm(snap.ts_ms):>5}  {cells}  {dev}")
+        if args.throttle:
+            time.sleep(args.throttle)
+
+    res = st.run_stream(source, proc, sample_every_ms=60_000, on_sample=row)
+    fin = proc.snapshot()
+    print(
+        "\nend of day (pieces): "
+        + "  ".join(
+            f"{c} {fin.totals[p, 0]:,.0f}/{fin.totals[p, 1]:,.0f}/{fin.totals[p, 2]:,.0f}"
+            for p, c in enumerate(PRODUCT_CODES)
+        )
+    )
+    print(
+        f"{res.events:,} events in {res.seconds:.2f}s = {res.events_per_second:,.0f} events/s "
+        f"({1e6 / res.events_per_second:.1f} us/event); {len(fired)} triggers"
+    )
+    return 0
+
+
+def _tee(day: Any, path: str) -> Iterable[Any]:
+    import json
+
+    class _Tee:
+        def __iter__(self) -> Iterator[Any]:
+            with open(path, "w", encoding="utf-8") as fh:
+                for ev in day.events():
+                    fh.write(json.dumps(ev.to_dict()) + "\n")
+                    yield ev
+
+    return _Tee()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="flowcast", description="Agentic air-network forecasting + optimization.")
     p.add_argument("--version", action="version", version=f"flowcast {__version__}")
@@ -191,6 +274,19 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--out", default="docs/data/flowcast.json")
     w.add_argument("--flex", type=float, default=300_000.0)
     w.set_defaults(func=cmd_export_web)
+
+    t = sub.add_parser("stream", help="replay a synthetic intraday event stream: running totals, nowcast and triggers")
+    common(t)
+    t.add_argument("--day", type=int, default=4, help="forecast day index (0 = tomorrow)")
+    t.add_argument("--stream-seed", type=int, default=1, help="seed of the event stream")
+    t.add_argument("--scenario", choices=("live", "clean"), default="live", help="live: 2DA surge and soft 1DA")
+    t.add_argument("--every", type=int, default=60, help="minutes between table rows")
+    t.add_argument("--throttle", type=float, default=0.0, help="seconds to sleep per table row (watch it tick)")
+    t.add_argument(
+        "--jsonl", default=None, help="read events from a JSON Lines file ('-' = stdin) instead of generating"
+    )
+    t.add_argument("--dump", default=None, help="also write the generated events as JSON Lines")
+    t.set_defaults(func=cmd_stream)
 
     m = sub.add_parser("mcp", help="serve the planning tools over MCP (stdio)")
     common(m)

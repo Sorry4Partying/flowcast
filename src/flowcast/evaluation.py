@@ -307,6 +307,13 @@ def run_suite(session: PlanningSession | None = None, backend: Backend | None = 
         results.append(
             CaseResult("optimizer", cid, not problems, "; ".join(problems) or "ok", time.perf_counter() - t0)
         )
+    from .evaluation_live import INFO, live_cases
+
+    for family, cid, fn in live_cases(session):
+        t0 = time.perf_counter()
+        problems = fn()
+        detail = "; ".join(problems) or INFO.get(cid, "ok")
+        results.append(CaseResult(family, cid, not problems, detail, time.perf_counter() - t0))
     return results
 
 

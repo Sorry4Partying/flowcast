@@ -195,7 +195,7 @@ hub-weather cuts. It calls the matching tools and builds the answer only from to
 
 ## 7. Evaluation
 
-`flowcast eval` runs 26 cases (see [EVALS.md](EVALS.md)):
+`flowcast eval` runs 39 cases (see [EVALS.md](EVALS.md)): 14 agent, 12 optimizer, 7 stream and 6 capacity.
 
 **Agent cases (14).** Required and forbidden tools, argument subsets (for example
 `what_if_capacity(arc="ORD->SDF", delta=-30000)` for "what if ORD->SDF loses 30k pieces") and
@@ -209,9 +209,138 @@ rerouting (a 40% MEM sort cut is respected and pushes volume to SDF) and GLOP/Hi
 test also checks that 1DA never rides ground or day legs and that service degrades 3DA first. Thresholds were re-derived for the pieces-scale model and are
 not tuned to pass.
 
-## 8. Limitations
+**Stream cases (7) and capacity cases (6).** Defined in `evaluation_live.py`. Stream: conservation and ordering of
+the three stages, daily volumes inside each product's range, nowcast error against the static forecast on 24
+held-out days (must beat it at 12:00 and be under 1.5% at 16:00), q80 band coverage 65–95%, false-alarm rate ≤ 20%
+with a +8% 2DA surge detected on ≥ 80% of days, under 200 µs per event, and a lossless JSON Lines round trip.
+Capacity: the plan fits its own forecast, shortfall never falls as demand rises, +30% volume at noon warns at least
+3 h ahead with a mitigation that closes the gap, 3DA rolls before 1DA, heavy pieces make payload the binding
+constraint, and the live scenario warns without leaving a red alert at end of day. Each passing case reports its
+measured numbers in the detail column of [EVALS.md](EVALS.md).
+
+## 8. Intraday event stream (`stream.py`)
+
+**Events.** `Event(ts_ms, stage, product, pieces, origin)` with `stage ∈ {label_created, picked_up, origin_scan}` and
+millisecond timestamps. One event is a batch of about 240 pieces (a bag, a cart, a scan of a trailer door), which
+gives about 74 thousand events for a 5.85M-piece day.
+
+**Generator.** `generate_day` draws a day from time-of-day curves: labels arrive in per-product mixtures of waves
+(overnight e-commerce, morning, afternoon business), pickups fall in a 09:00–20:30 window and lag labels by hours,
+first scans follow pickups by a short lag, and a share of labels is never tendered. Day-level noise (volume, wave
+jitter, timing shifts) makes every seed a different day. `LIVE_SCENARIO` injects a 2DA surge (+4.5% from 10:30 for
+210 minutes) and a −3.4% 1DA bias so the dashboard has something to detect.
+
+**Processor.** `StreamProcessor.process(event)` updates a `[product × stage]` running total in O(1) with no
+allocation on the hot path, so latency is microseconds per event (≈1.8 µs measured in the eval, ≈3.7 µs through
+the CLI with the monitor, single thread). The monitor runs once per event-time minute, not per event.
+
+**Nowcast.** The forecast's expected cumulative curve per product and stage (`nominal_curves`) says how much of the day's
+volume should be in by minute `t`. For labels, the observed-to-expected ratio is shrunk toward 1 by a prior of
+`κ = 15%` of the day's volume: `r = (observed + κ·V) / (expected + κ·V)`, and the end of day is
+`observed + (V − expected) · r`. Pickups and scans lean on the previous stage's ratio with `DOWNSTREAM_KAPPA = 3`,
+because early deviations there are mostly timing, not volume. Until a downstream stage is nearly complete its estimate
+is the label-level volume times its own conversion; as it completes (weight `done^8`) the timing-corrected
+observed-plus-remaining estimate takes over. On 24 held-out days the scan-stage end-of-day error is 2.65% for the
+static forecast, 2.16% for the nowcast at 12:00 and 1.14% at 16:00.
+
+**Bands.** The q80 / q95 error bands of the nowcast come from 60 seeded days and are indexed by time of day; the
+dashboard shows the q80 band as the ± projection.
+
+**Triggers.** The `Monitor` compares the labels nowcast with the forecast once a minute (after 20% of labels are in):
+
+* *reforecast* (per product): |nowcast / forecast − 1| above `max(4%, 1.6 × the clean-day q95 at that minute)`, held for
+  20 minutes; it fires again after a further 2.5% drift.
+* *reoptimize*: any product off by 6%, or the all-product total off by 3.5%, held for 20 minutes, with a 90-minute
+  cooldown. The trigger carries the per-product demand multipliers. The dashboard export re-solves the LP once with
+  them (the `plan.reopt` block) and shows the re-optimized flows.
+
+At seed 1 the live scenario gives the 13:10 re-forecast (2DA nowcast 3.02M vs 2.82M, +7.1%) and the 13:18 re-optimize
+(5.98M vs 5.85M, service 99.99% instead of the plan's unchanged-demand 100%). On forecast-matching days the false-alarm
+rate is 4 of 24 (17%) and the +8% surge is found on 24 of 24, a median 103 minutes after it starts.
+
+**Pluggable sources.** `EventSource` is a `Protocol` with one method, `__iter__ -> Iterator[Event]`. `JsonLinesSource`
+reads one JSON object per line (file, pipe or `-`), `QueueSource` wraps an in-process `queue.Queue` for tests and
+embedding, and the generator is itself a source. A Kafka consumer or a webhook handler is a dozen lines and adds no
+dependency to the core:
+
+```python
+def kafka_events(consumer):  # confluent-kafka / aiokafka / kafka-python
+    for msg in consumer:
+        yield Event.from_dict(json.loads(msg.value))
+
+
+proc = StreamProcessor(forecast, ...)
+for ev in kafka_events(consumer):
+    proc.process(ev)  # O(1); monitor.check(ev.ts_ms, proc.totals) once a minute
+```
+
+Adapters are not implemented, since the environment has no broker; the contract is tested through JSON Lines.
+
+**CLI.** `flowcast stream [--day N] [--stream-seed S] [--scenario live|clean] [--every MIN] [--throttle X] [--jsonl F]
+[--dump F]` prints running totals and the nowcast; `make stream` runs the default. `--jsonl` replays an event file
+and `--dump` writes the generated day as JSON Lines.
+
+## 9. Pieces to ULDs (`uld.py`)
+
+For one ULD type, `required = max(cube-limited, weight-limited)`:
+
+```
+cube-limited   = ceil( pieces × cube per piece / (usable volume × cube utilization) )
+weight-limited = ceil( pieces × average weight / (max gross weight − tare) )
+```
+
+Every answer carries the binding constraint, the achieved cube and weight utilization, and the delta in ULDs between the
+**target** and the **historical** utilization (what hitting the target saves). Synthetic per-product package
+profiles (1DA 2.2 kg, 2DA 2.0 kg, 3DA 1.7 kg; 0.012–0.020 m³; target cube utilization 72–78%, historical 69–74%) make
+the answer product-specific. Utilization and average weight are editable in the dashboard and recompute live as counters
+tick.
+
+ULD types are rounded public IATA / SAE planning values: AKE (LD3), AKH (LD3-45), AKC (LD1), AMJ and AAX
+(main-deck containers), AMP, PMC and PAG (pallets built up to contour). They are typical, not certified; real limits depend
+on the position, the operator's approval and the manufacturer. Check the current IATA ULD Regulations before any
+operational use. Example: 100,000 2DA pieces on AMJ need 131 ULDs, cube-bound, 139 at historical packing, so 8 saved by
+hitting target. `plan_mix` splits a product between main deck and lower deck (lower-deck containers are quick to
+build and carry the small, dense pieces) and ties the mix to position counts: the reference day needs 311 / 356 / 667 main /
+lower / total ULDs.
+
+## 10. Aircraft capacity (`fleet.py`)
+
+**Fleet types.** Four generic reference freighters with public-spec-style position counts and structural payload:
+Heavy-100 (777F class: 28 main-deck AMJ + 32 lower-deck AKE, 100 t), Large-65 (A330F class: 26 AMJ + 22 AKC, 65 t),
+Medium-45 (767-200F class: 19 PAG + 22 AKE, 45 t) and Feeder-12 (turboprop freighter class: 12 AKH, 12 t). The names
+use the same payload classes as SkyForge's fleet so the two projects can share one config; only names and payloads
+align today. Position counts are typical for each aircraft class, not any operator's configuration.
+
+**Departures.** For each origin gateway and hub, `build_fleet` turns the plan's arcs into (origin, destination, mode)
+pairs and sizes sections to cover both cube and payload at a 0.93 plan load factor. Gateways have a night bank from
+23:00 and hubs a night bank from the day-sort end plus a day bank from 13:00; freight closes 60 minutes (gateway) or 45
+minutes (hub) before departure. Each section gets a flight ID (`FC####`), a synthetic tail-style ID and a status:
+scheduled, available spare or AOG. About 334 flights on 192 pairs, 57 spares and 10 AOG tails in the export.
+
+**Check.** At time `t`, `check_pair` takes the nowcast per product (node ratios shrink toward the national ratio with
+a 30,000-piece prior so small gateways are not noisy), the share of volume that will have been scanned by freight
+close (the scan curve for gateways, a 300-minute inbound ramp for hubs), and the ULD conversion at the chosen
+utilization (target, historical, or custom). Pieces are boarded in priority order 1DA → 2DA → 3DA, and the pair reports
+the binding constraint (positions, payload or cube), position and payload ratios, the projected shortfall by product, the
+lead time to freight close and a status: green (fits, also at the upper nowcast band), amber (fits only with denser
+packing, in the band's lower half, or above 97% of payload) or red (does not fit even at the highest achievable
+cube utilization, target + 8 points, or is over payload). Mitigations are scored by whether they resolve the gap: pack tighter, add an extra
+section from an available spare, upgauge to a larger type, re-route via a hub, or roll 3DA and then 2DA before 1DA.
+
+**Honest limits.** With the recent-packing default the live scenario produces ambers, not reds (largest: about 11
+thousand pieces short on the SDF→PHL day-air section around 13:00); reds appear when utilization is stressed (the
+demo drops it to 0.66). Because cube binds, effective tons per departure are below a pure tonnage sizing.
+
+**Python / JavaScript parity.** The arithmetic lives in Python (tested, evaluated) and is mirrored in `live.js` so
+sliders and mitigations recompute without a server. `liveview.py` exports 3 parity cases plus the ULD reference, and
+`scripts/check_live.py` checks 44 pairs against the JS to the piece.
+
+## 11. Limitations
 
 * Single-day snapshot with no backlog carry-over between days.
+* The event stream is synthetic. The nowcast is a ratio estimator, not a learned model, and the false-alarm rate is
+  about 17% per clean day at the default thresholds.
+* Capacity is checked per departure with generic aircraft. It ignores crew, slot, weather and ground handling limits.
 * National Holt-Winters with top-down lane shares. Lane-level shocks are not modelled.
 * Linear costs. Aircraft step costs belong in SkyForge's MILP.
 * Real airport locations, but the network design, capacities, costs and volumes are synthetic.
@@ -230,6 +359,7 @@ The dashboard never computes anything itself. `flowcast export-web`
 | `scenarios.base / surge / flex / weather` | four LP solves on the peak day. Per-arc rows hold `flow, capacity, added, utilization, marginal_value, flow_1DA, flow_2DA, flow_3DA` |
 | `days` | one base solve per forecast day |
 | `agent`, `evals` | offline planner trace and answer; eval pass count |
+| `live` | `liveview.build_live`: the replayed day (`final`, `forecast`, `nowcast`, `band` at 3-minute national samples; per-airport 30-minute `locations`), ~1,500 sampled `events`, `triggers`, `plan.forecast` and `plan.reopt` node flows, `fleet` (sections, spares, AOG, scan curve, parity cases) and `uld` (types, profiles, aircraft, reference mix) |
 
 Particles: one particle ≈ *u* pieces, where *u* is the smallest of {5k, 10k, 20k, 25k, 50k, 100k}
 that is at least the largest arc flow divided by 16 (25 thousand at seed 7). Each particle's product
