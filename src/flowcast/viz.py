@@ -385,7 +385,7 @@ th{{color:#7b8794;font-weight:600}} pre{{white-space:pre-wrap;font-size:12.5px;b
 
 
 def write_report(session: PlanningSession, out: Path, flex_pool: float = 300.0, gif: bool = True) -> list[Path]:
-    """Compute everything and write PNG charts, the flow GIF and dashboard.html into ``out``."""
+    """Compute everything and write PNG charts, the flow GIF and report.html into ``out``."""
     out.mkdir(parents=True, exist_ok=True)
     rep = build_report(session, flex_pool)
     figs = {
@@ -399,7 +399,7 @@ def write_report(session: PlanningSession, out: Path, flex_pool: float = 300.0, 
         p = out / f"{name}.png"
         fig.savefig(p, bbox_inches="tight", dpi=130)
         written.append(p)
-    dash = out / "dashboard.html"
+    dash = out / "report.html"
     dash.write_text(render_dashboard(rep, figs), encoding="utf-8")
     written.append(dash)
     for fig in figs.values():

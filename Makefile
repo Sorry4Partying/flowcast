@@ -1,4 +1,4 @@
-.PHONY: install lint typecheck test eval demo docs docker check clean
+.PHONY: install lint typecheck test eval demo docs web preview serve docker check clean
 
 PY ?= python
 
@@ -21,9 +21,19 @@ eval:             ## offline eval suite; writes docs/EVALS.md source data
 demo:             ## end-to-end demo (offline unless XAI_API_KEY is set)
 	flowcast demo
 
-docs:             ## regenerate charts, GIF and dashboard screenshot
+docs: web preview ## regenerate static charts, dashboard data, screenshot and preview GIF/MP4
 	flowcast report --out docs/img
-	./scripts/screenshot_dashboard.sh
+
+web:              ## export real model runs to docs/data/flowcast.json for the animated dashboard
+	flowcast export-web --out docs/data/flowcast.json
+
+preview:          ## screenshot + animated preview of the dashboard (needs playwright, Chrome, ffmpeg)
+	$(PY) scripts/capture.py --site docs --screenshot docs/img/dashboard.png --wait 9
+	$(PY) scripts/capture.py --site docs --gif docs/img/dashboard.gif --mp4 docs/img/dashboard.mp4 \
+	  --query "?demo=tour&interval=3800" --seconds 14 --gif-crop-height 1010 --gif-fps 8 --gif-width 820
+
+serve:            ## serve the dashboard locally at http://localhost:8000
+	$(PY) -m http.server 8000 --directory docs
 
 docker:           ## build and run the container demo
 	docker build -t flowcast .

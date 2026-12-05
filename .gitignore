@@ -7,5 +7,5 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
-docs/img/dashboard.html
+docs/img/report.html
 eval-results.json
