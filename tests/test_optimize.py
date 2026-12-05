@@ -51,3 +51,26 @@ def test_synthetic_network_solves(session):
     assert res.status == "optimal"
     assert res.served + res.unserved == pytest.approx(res.demand)
     assert all(a.flow <= a.capacity + a.added + 1e-6 for a in res.arcs)
+
+
+@pytest.mark.parametrize("solver", ["glop", "highs"])
+def test_backends_agree_on_tiny_network(solver):
+    res = optimize_flows(tiny(), {("O", "D"): 70}, solver=solver)
+    assert res.solver == solver
+    assert res.total_cost == pytest.approx(200)
+    assert res.bottlenecks()[0].marginal_value == pytest.approx(3.0)
+
+
+def test_glop_and_highs_match_on_synthetic_network(session):
+    session.ensure_forecast(7)
+    _, vols = session.volumes("peak")
+    for flex in (0.0, 200.0):
+        a = optimize_flows(session.network, vols, flex_pool=flex, solver="glop")
+        b = optimize_flows(session.network, vols, flex_pool=flex, solver="highs")
+        assert a.total_cost == pytest.approx(b.total_cost, rel=1e-7)
+        assert a.unserved == pytest.approx(b.unserved, abs=1e-6)
+
+
+def test_unknown_solver_rejected():
+    with pytest.raises(ValueError):
+        optimize_flows(tiny(), {("O", "D"): 1}, solver="nope")  # type: ignore[arg-type]

@@ -9,6 +9,7 @@ import time
 
 from . import __version__
 from .agent import FlowCastAgent, make_backend
+from .optimize import SOLVERS
 from .tools import PlanningSession, build_tools, call_tool
 
 
@@ -18,7 +19,7 @@ def _rule(title: str) -> None:
 
 def cmd_demo(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
-    session = PlanningSession.synthetic(seed=args.seed, days=args.days)
+    session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
     tools = build_tools(session)
 
     _rule("Network (synthetic)")
@@ -63,7 +64,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_ask(args: argparse.Namespace) -> int:
-    session = PlanningSession.synthetic(seed=args.seed, days=args.days)
+    session = PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)
     agent = FlowCastAgent(session, make_backend(args.model))
     result = agent.run(args.question)
     if args.json:
@@ -76,7 +77,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
 def cmd_mcp(args: argparse.Namespace) -> int:
     from .mcp_server import MCPServer
 
-    MCPServer(PlanningSession.synthetic(seed=args.seed, days=args.days)).serve()
+    MCPServer(PlanningSession.synthetic(seed=args.seed, days=args.days, solver=args.solver)).serve()
     return 0
 
 
@@ -89,6 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--seed", type=int, default=7, help="synthetic network/demand seed")
         sp.add_argument("--days", type=int, default=120, help="days of synthetic history")
         sp.add_argument("--model", default=None, help="xAI model (default: $XAI_MODEL or grok-4.7)")
+        sp.add_argument("--solver", choices=SOLVERS, default="glop", help="LP backend (highs needs highspy)")
 
     d = sub.add_parser("demo", help="end-to-end run: forecast -> optimize -> agent")
     common(d)

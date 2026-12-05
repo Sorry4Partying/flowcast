@@ -29,7 +29,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5"]
+highs = ["highspy>=1.7"]
+viz = ["matplotlib>=3.8"]
+dev = ["flowcast[highs,viz]", "pytest>=8", "ruff>=0.5", "mypy>=1.10", "pandas-stubs"]
 
 [project.scripts]
 flowcast = "flowcast.cli:main"

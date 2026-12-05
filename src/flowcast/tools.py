@@ -18,7 +18,7 @@ import pandas as pd
 from .demand import generate_demand
 from .forecast import NetworkForecast, forecast_network
 from .network import Network, generate_network
-from .optimize import OptimizeResult, optimize_flows, what_if_capacity
+from .optimize import OptimizeResult, Solver, optimize_flows, what_if_capacity
 from .rag import KnowledgeBase
 
 
@@ -33,6 +33,7 @@ class PlanningSession:
     plan: OptimizeResult | None = None
     plan_day: int | None = None
     backtest_folds: int = 3
+    solver: Solver = "glop"
 
     @classmethod
     def synthetic(cls, seed: int = 7, days: int = 120, **kw) -> PlanningSession:
@@ -99,7 +100,7 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
         day: int | str = "peak", flex_capacity: float = 0.0, demand_multiplier: float = 1.0
     ) -> dict:
         idx, vols = session.volumes(day, float(demand_multiplier))
-        res = optimize_flows(session.network, vols, flex_pool=float(flex_capacity))
+        res = optimize_flows(session.network, vols, flex_pool=float(flex_capacity), solver=session.solver)
         session.plan, session.plan_day = res, idx
         assert session.forecast is not None
         return {
@@ -111,7 +112,7 @@ def build_tools(session: PlanningSession) -> dict[str, Tool]:
 
     def what_if(arc: str, delta: float, day: int | str = "peak") -> dict:
         _, vols = session.volumes(day)
-        return what_if_capacity(session.network, vols, _parse_arc(arc), float(delta))
+        return what_if_capacity(session.network, vols, _parse_arc(arc), float(delta), solver=session.solver)
 
     def search_playbook(query: str, k: int = 3) -> dict:
         hits = session.kb.search(query, int(k))
