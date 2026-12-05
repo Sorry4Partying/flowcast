@@ -163,3 +163,24 @@ under a 1.6× surge, and GLOP/HiGHS agreement.
 * Point forecasts only. Quantile forecasts would support chance-constrained buffers.
 * BM25 over a small playbook. A vector store becomes worthwhile once the corpus grows.
 * Linear costs. Step costs for trailers would make the model a MILP.
+
+## Dashboard data contract
+
+The animated dashboard never computes anything itself. `flowcast export-web`
+([`webexport.py`](../src/flowcast/webexport.py)) runs the real pipeline and writes
+`docs/data/flowcast.json`:
+
+| Key | Produced by |
+| --- | --- |
+| `network` | the seeded generator (node positions, arc capacities and unit costs) |
+| `history`, `forecast` | network-level daily volume and the per-lane Holt-Winters forecast summed to the network, with backtest WAPE |
+| `forecast.band` | empirical 80% / 95% quantiles of absolute relative error over a 6-fold, 7-day-horizon rolling-origin backtest (42 samples at seed 7). These are calibration bands from history, not model-implied intervals |
+| `scenarios.base / surge / flex` | three independent LP solves on the peak day: as forecast, demand ×1.25, and a 300-unit flex pool. Each carries KPIs, per-arc flow / capacity / added flex / utilization / marginal value (−dual), hub inbound utilization and the top bottlenecks |
+| `days` | one base solve per forecast day, for the week strip |
+| `agent` | the offline planner's tool trace and answer for the standard question |
+| `evals` | the pass count of the 22-case suite at export time |
+
+Particle count on an arc is `flow / u`, with `u = round(max flow / 14)` across all scenarios, so
+particle density is comparable between scenarios. Hub pulse frequency and amplitude are linear in
+hub utilization. Transitions interpolate between two solved states for display only; the
+intermediate frames are not solver outputs.
