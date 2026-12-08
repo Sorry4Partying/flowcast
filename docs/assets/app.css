@@ -216,3 +216,4 @@ code{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;color:va
 
 #dwUld{overflow-x:auto}
 .drawer::-webkit-scrollbar{width:6px}.drawer::-webkit-scrollbar-thumb{background:rgba(255,43,214,.4);border-radius:3px}
+.foot a{display:inline-block;padding:10px 8px;min-height:24px}
